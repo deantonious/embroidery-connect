@@ -21,6 +21,7 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | `main/lcd_panel.c` | ST7735 setup, pixel transfer and backlight |
 | `main/catalog.c` | The list of designs and their cached previews in the `thumbs` partition |
 | `main/design_preview.c` | Reads PES, PEC, JEF, DST and EXP files and renders a preview |
+| `main/device_info.c` | The read-only `DEVICE-INFO.TXT` on the drive with the device's address, name and firmware, rewritten only when they change |
 | `main/board.h` | Per-board pins and features, picked by `CONFIG_BOARD_*` |
 | `main/Kconfig.projbuild` | Board choice and the `EC_*` options (names, setup SSID, Wi-Fi power cap, screen) |
 | `main/web/index.html` | The device's web page, embedded in the firmware |

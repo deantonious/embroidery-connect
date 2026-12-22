@@ -51,6 +51,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📱 **Easy setup.** A captive-portal Wi-Fi network (**Embroidery Connect Setup**) walks you through joining your network.
 - 💡 **Status light.** One RGB LED shows what the stick is doing.
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
+- 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -356,6 +357,7 @@ While a file is listed, written or deleted, the drive is briefly taken away from
 - **Won't join Wi-Fi.** Only 2.4 GHz networks work. A red slow blink means the password was wrong or the network wasn't found.
 - **Stick seemed to disconnect.** Check `reset` and `uptime` in `/api/status`: `brownout` points at a weak USB port, `panic` or `watchdog` at a firmware problem.
 - **Machine shows an empty file list, but the files are there on a PC.** The drive is probably FAT12, which some machines can't read. Sticks set up by early firmware could have been formatted that way. Check `fs` in `/api/status` (the stick's page also shows a warning), copy your designs off, use **Format drive** on the stick's page (FAT16, 512-byte clusters), then copy them back.
+- **Can't find the device on the network.** Plug it into a PC and open `DEVICE-INFO.TXT` on the drive: it shows the address the device last had.
 - **Lost the access code.** Tap **BOOT** and open `http://embroidery-connect.local` within 120 seconds. A T-Dongle-S3 shows it on its screen.
 
 ## ☕ Support

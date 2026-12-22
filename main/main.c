@@ -7,6 +7,7 @@
 #include "nvs_flash.h"
 #include "board.h"
 #include "catalog.h"
+#include "device_info.h"
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "http_api.h"
@@ -88,6 +89,8 @@ void app_main(void)
 
     err = storage_init();
     if (err == ESP_OK) {
+        // The info file is put back before the machine first sees the drive, so it never sees it change.
+        device_info_restore();
         // Previews are read before the machine can see the drive, so it never loses it for them.
         if (BOARD_HAS_LCD) {
             catalog_init();
@@ -108,6 +111,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(wifi_prov_start());
     ESP_ERROR_CHECK(http_api_start());
+    device_info_start();
 
     xTaskCreate(watch_boot_button, "boot_btn", 3072, NULL, 5, NULL);
     xTaskCreate(follow_network_state, "net_led", 3072, NULL, 4, NULL);

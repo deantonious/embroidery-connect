@@ -363,6 +363,13 @@ dialog p {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A select is as wide as its longest option; min-width: 0 lets it shrink to fit narrow screens. */
+.send-to select {
+  min-width: 0;
 }
 
 /* Touch screens can't drag files: no drop hint, a full-width button instead. */
@@ -373,8 +380,9 @@ dialog p {
   .drop-zone > .muted {
     display: none;
   }
+  /* The button gets its own line, so the Send to menu has room for its label. */
   #uploadButton {
-    flex: 1;
+    flex: 1 1 100%;
     justify-content: center;
   }
   .send-to {
@@ -645,6 +653,12 @@ button.clear-selection {
   overflow: hidden;
 }
 
+/* Thumbnails of designs and pictures share the preview's background; the
+   file-type label of other files keeps the theme's, so it stays readable. */
+.thumb:has(canvas, img) {
+  background: var(--preview-background, var(--surface-soft));
+}
+
 .thumb canvas,
 .thumb img {
   width: 100%;
@@ -695,14 +709,86 @@ aside {
   position: relative;
   display: grid;
   place-items: center;
-  background: var(--surface-soft);
+  /* A color picked with the preview's color button, or the theme's. */
+  background: var(--preview-background, var(--surface-soft));
 }
 
-.preview canvas {
+/* Background color button in the preview's corner: on its own pill with an
+   outline and shadow, so it stays visible whatever the background is. */
+.background-picker {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+}
+
+.background-picker input {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid var(--text-muted);
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+.background-picker input::-webkit-color-swatch-wrapper { padding: 2px; }
+.background-picker input::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.background-picker input::-moz-color-swatch { border: 0; border-radius: 50%; }
+
+.background-picker label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 8px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.background-picker button {
+  padding: 2px 8px 2px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.preview canvas,
+.preview img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+}
+
+/* scale-down: small pictures keep their own size instead of being blown up blurry. */
+.preview img {
+  padding: 16px;
+  object-fit: scale-down;
+}
+
+.preview pre {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  /* Text keeps the theme's background, so a custom color can't make it unreadable. */
+  background: var(--surface-soft);
+  padding: 16px;
+  overflow: auto;
+  font: 12px/1.5 ui-monospace, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .design-info {
@@ -746,8 +832,99 @@ aside {
 /* Size, stitches and colors. */
 .facts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* One row: a design's three facts, or two for other files. */
+  grid-template-columns: repeat(var(--columns, 3), minmax(0, 1fr));
   gap: 8px;
+}
+
+/* The sew-out player under a design's preview. */
+/* The label gets a fixed width, measured from the design's final count, so the
+   slider keeps its size while the count grows. */
+.player {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The knob runs from flush with the bar's left end to flush with its right end,
+   and the fill stops under the knob's middle, so nothing shows as filled at
+   the first stitch. Chrome's own slider leaves a gap at both ends. */
+.player input {
+  --knob: 16px;
+  width: 100%;
+  height: var(--knob);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+.player input:focus {
+  outline: none;
+}
+
+.player input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
+.player input::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) 0 0 /
+      calc(var(--knob) / 2 + (100% - var(--knob)) * var(--sewn, 1)) 100% no-repeat,
+    var(--border);
+}
+
+.player input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: var(--knob);
+  height: var(--knob);
+  margin-top: -5px; /* centres the knob on the 6px bar */
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.player input::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.player input::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.player input::-moz-range-thumb {
+  width: var(--knob);
+  height: var(--knob);
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.player button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+
+.player small {
+  text-align: right;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .facts div {
@@ -755,6 +932,13 @@ aside {
   padding: 6px 10px;
   border-radius: 10px;
   background: var(--surface-soft);
+}
+
+.facts b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .facts small {
@@ -912,7 +1096,7 @@ footer .spacer {
 /* Phones and small windows: one column that scrolls as a whole. */
 @media (max-width: 899px), (max-height: 559px) {
   .main {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1003,10 +1187,16 @@ footer .spacer {
   </section>
 
   <aside class="panel" id="previewPanel">
-    <div class="preview"><canvas id="previewCanvas"></canvas><span class="muted" id="previewMessage">Pick a design to preview it</span></div>
+    <div class="preview"><canvas id="previewCanvas"></canvas><div class="background-picker" id="backgroundPicker"><button class="hidden" id="backgroundReset" title="Back to the theme's background">Reset</button><label><input type="color" id="backgroundColor">Background</label></div><img id="previewImage" class="hidden" alt=""><pre id="previewText" class="hidden"></pre><span class="muted" id="previewMessage">Pick a design to preview it</span></div>
     <div class="design-info">
       <div class="inline"><h3 id="designName">No design selected</h3><div class="swatches" id="designColors"></div></div>
-      <div class="facts"><div><small>Size</small><b id="designSize">–</b></div><div><small>Stitches</small><b id="designStitches">–</b></div><div><small>Colors</small><b id="designColorCount">–</b></div></div>
+      <div class="player hidden" id="player">
+        <button class="secondary" id="playButton" title="Play the sew-out" aria-label="Play the sew-out"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+        <button class="secondary" id="stopButton" title="Stop" aria-label="Stop" disabled><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+        <input type="range" id="sewOut" min="0" value="0" aria-label="Stitches sewn so far">
+        <small id="sewOutLabel"></small>
+      </div>
+      <div class="facts" id="facts"><div><small>Size</small><b>–</b></div><div><small>Stitches</small><b>–</b></div><div><small>Colors</small><b>–</b></div></div>
       <div class="inline"><a class="button disabled" id="downloadButton">Download</a><button class="danger" id="deleteButton" disabled>Delete</button></div>
     </div>
   </aside>
@@ -1289,8 +1479,11 @@ function readDesign(name, buffer) {
   }
 }
 
-/** Draws a design centred in a canvas, and records its width and height (0.1 mm). */
-function drawDesign(canvas, design) {
+/**
+ * Draws a design centred in a canvas, and records its width and height (0.1 mm).
+ * With a limit, only the first `limit` stitches are drawn, and the needle is marked.
+ */
+function drawDesign(canvas, design, limit = Infinity) {
   const ctx = canvas.getContext("2d");
   const W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
@@ -1313,15 +1506,30 @@ function drawDesign(canvas, design) {
 
   ctx.lineCap = ctx.lineJoin = "round";
   ctx.lineWidth = Math.max(W / 300, scale * 3.5); // roughly the width of a thread
+  // Stitches are drawn in the order the machine sews them, so stopping after
+  // `limit` of them shows the design part way through sewing.
+  let left = limit;
+  let needle = null;
   for (const block of design.blocks) {
+    if (left <= 0) break;
     ctx.strokeStyle = block.color;
     ctx.beginPath();
     for (const line of block.lines) {
+      if (left <= 0) break;
       ctx.moveTo(line[0] * scale + offsetX, line[1] * scale + offsetY);
-      for (let i = 2; i < line.length; i += 2) {
-        ctx.lineTo(line[i] * scale + offsetX, line[i + 1] * scale + offsetY);
+      for (let i = 2; i < line.length && left > 0; i += 2, left--) {
+        needle = [line[i] * scale + offsetX, line[i + 1] * scale + offsetY];
+        ctx.lineTo(needle[0], needle[1]);
       }
     }
+    ctx.stroke();
+  }
+  // Part way through: mark where the needle is.
+  if (limit < design.stitches && needle) {
+    ctx.beginPath();
+    ctx.arc(needle[0], needle[1], ctx.lineWidth * 2.5, 0, Math.PI * 2);
+    ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue("--text");
+    ctx.lineWidth = Math.max(1, ctx.lineWidth / 2);
     ctx.stroke();
   }
   design.width = width;
@@ -1422,9 +1630,50 @@ async function loadStatus() {
 
 let files = [];          // every file on the device: { path, size }
 let selected = null;     // the file shown in the preview panel
-const downloads = {};    // "path|size" -> { buffer, design }, so each file downloads once
+const downloads = {};    // "path|size" -> { buffer, design, image }, so each file downloads once
 
-/** Downloads a file from the device (once) and reads it as a design. */
+// Image types every current browser can show. The device sends every file as
+// application/octet-stream, so the type is picked from the file's extension.
+// SVG is safe here: an <img> never runs a picture's scripts.
+const IMAGE_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  svg: "image/svg+xml",
+};
+
+function imageType(path) {
+  return IMAGE_TYPES[(path.split(".").pop() || "").toLowerCase()] || null;
+}
+
+// Plain-text files shown as text. Only the start of a long file is shown, so a
+// big log can't freeze the page.
+const TEXT_EXTENSION = /\.(txt|text|log|md|csv|tsv|json|ya?ml|xml|ini|cfg|conf|toml|properties)$/i;
+const TEXT_PREVIEW_MAX = 64 * 1024;
+
+function readText(path, buffer) {
+  if (!TEXT_EXTENSION.test(path)) return null;
+  const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, TEXT_PREVIEW_MAX));
+  // Not UTF-8 (an old Windows file, say): show it as Latin-1 instead of replacement marks.
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    text = new TextDecoder("windows-1252").decode(bytes);
+  }
+  return { text, cut: buffer.byteLength > TEXT_PREVIEW_MAX };
+}
+
+/**
+ * Downloads a file from the device (once) and reads it as a design, as an
+ * image the browser can show (image: an object URL), or as text (text:
+ * { text, cut }). The ones that don't apply are null.
+ */
 async function getDesign(file) {
   const key = file.path + "|" + file.size;
   if (!downloads[key]) {
@@ -1432,7 +1681,13 @@ async function getDesign(file) {
       const response = await api("/files?path=" + encodeURIComponent(file.path));
       if (!response.ok) throw new Error("HTTP " + response.status);
       const buffer = await response.arrayBuffer();
-      return { buffer, design: readDesign(file.path, buffer) };
+      const type = imageType(file.path);
+      return {
+        buffer,
+        design: type ? null : readDesign(file.path, buffer),
+        image: type ? URL.createObjectURL(new Blob([buffer], { type })) : null,
+        text: readText(file.path, buffer),
+      };
     })();
     downloads[key].catch(() => delete downloads[key]); // let a failed download be retried
   }
@@ -1465,11 +1720,12 @@ async function loadNextThumbnail() {
     if (saved) {
       thumb.innerHTML = '<img src="' + saved + '" alt="">';
     } else {
-      const { design } = await getDesign(file);
-      if (design) {
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 144;
-        drawDesign(canvas, design);
+      const { design, image } = await getDesign(file);
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 144;
+      if (design) drawDesign(canvas, design);
+      if (image) await drawImage(canvas, image);
+      if (design || image) {
         thumb.replaceChildren(canvas);
         try {
           localStorage.setItem(storageKey, canvas.toDataURL("image/webp", 0.8));
@@ -1479,6 +1735,20 @@ async function loadNextThumbnail() {
   } catch (error) { /* leave the file-type label in place */ }
   thumbnailBusy = false;
   loadNextThumbnail();
+}
+
+/** Draws an image centered in a canvas, scaled down to fit. */
+async function drawImage(canvas, url) {
+  const picture = new Image();
+  picture.src = url;
+  await picture.decode();
+  // An SVG without a width and height of its own has no natural size.
+  const width = picture.naturalWidth || canvas.width;
+  const height = picture.naturalHeight || canvas.height;
+  const scale = Math.min(canvas.width / width, canvas.height / height, 1);
+  const context = canvas.getContext("2d");
+  context.drawImage(picture, (canvas.width - width * scale) / 2, (canvas.height - height * scale) / 2,
+    width * scale, height * scale);
 }
 
 // Folders the user collapsed, remembered between visits.
@@ -1564,7 +1834,9 @@ function folderRow(folder, depth, open) {
   makeClickable(row);
   row.innerHTML = ICONS.chevron + ICONS.folder + '<b></b><span class="muted"></span>';
   row.querySelector("b").textContent = fileName(folder.path);
-  row.querySelector(".muted").textContent = contents.length + (contents.length === 1 ? " design" : " designs");
+  const totalSize = contents.reduce((sum, file) => sum + file.size, 0);
+  row.querySelector(".muted").textContent =
+    contents.length + (contents.length === 1 ? " design" : " designs") + " · " + formatBytes(totalSize);
   row.onclick = () => setFolderOpen(folder.path, !open);
 
   // The folder's checkbox checks or clears everything inside it.
@@ -1609,7 +1881,7 @@ function fileRow(file, depth) {
   row.onclick = () => (isSelecting() ? setChecked([file.path], !isChecked) : selectFile(file, row));
 
   rowFiles.set(row, file);
-  if (DESIGN_EXTENSION.test(name)) thumbnailWatcher.observe(row);
+  if (DESIGN_EXTENSION.test(name) || imageType(name)) thumbnailWatcher.observe(row);
   return row;
 }
 
@@ -1819,6 +2091,7 @@ async function loadFiles() {
 // =====================================================================
 
 let previewDesign = null;
+let sewnStitches = Infinity; // how far the sew-out player has got
 
 /** Sizes the canvas to match the screen, so designs keep their proportions. */
 function drawPreview() {
@@ -1827,14 +2100,116 @@ function drawPreview() {
   const pixelRatio = window.devicePixelRatio || 1;
   canvas.width = box.width * pixelRatio;
   canvas.height = box.height * pixelRatio;
-  if (previewDesign) drawDesign(canvas, previewDesign);
+  if (previewDesign) drawDesign(canvas, previewDesign, sewnStitches);
 }
 window.addEventListener("resize", drawPreview);
 
-function setFacts(size, stitches, colors) {
-  byId("designSize").textContent = size;
-  byId("designStitches").textContent = stitches;
-  byId("designColorCount").textContent = colors;
+// =====================================================================
+// Sew-out player: draws the design stitch by stitch, in sewing order
+// =====================================================================
+
+// The background behind designs and pictures, picked by the user and kept in the
+// browser, so white thread shows up in the light theme and dark thread in the dark.
+function setPreviewBackground(color) {
+  if (color) {
+    localStorage.setItem("ec-background", color);
+    document.documentElement.style.setProperty("--preview-background", color);
+  } else {
+    localStorage.removeItem("ec-background");
+    document.documentElement.style.removeProperty("--preview-background");
+  }
+  byId("backgroundReset").classList.toggle("hidden", !color);
+  byId("backgroundColor").value =
+    color || (document.documentElement.classList.contains("dark") ? "#242220" : "#f5f5f4");
+}
+byId("backgroundColor").oninput = (event) => setPreviewBackground(event.target.value);
+byId("backgroundReset").onclick = () => setPreviewBackground(null);
+setPreviewBackground(localStorage.getItem("ec-background"));
+
+const SEW_OUT_SECONDS = 15; // a whole design plays in about this long, however big
+let playTimer = null;
+
+/** Shows the design sewn up to `stitches` and updates the slider and label. */
+function showSewOut(stitches) {
+  const design = previewDesign;
+  sewnStitches = Math.max(0, Math.min(stitches, design.stitches));
+  byId("sewOut").value = sewnStitches;
+  byId("sewOut").style.setProperty("--sewn", sewnStitches / design.stitches);
+  let color = 0;
+  let counted = 0;
+  for (const block of design.blocks) {
+    color++;
+    for (const line of block.lines) counted += line.length / 2 - 1;
+    if (counted >= sewnStitches) break;
+  }
+  byId("sewOutLabel").textContent =
+    sewnStitches.toLocaleString() + " / " + design.stitches.toLocaleString() +
+    " · color " + Math.max(color, 1) + "/" + design.blocks.length;
+  drawDesign(byId("previewCanvas"), design, sewnStitches);
+}
+
+function setPlaying(playing) {
+  clearInterval(playTimer);
+  playTimer = null;
+  byId("playButton").disabled = playing;
+  byId("stopButton").disabled = !playing;
+  if (!playing) return;
+  const design = previewDesign;
+  // Starting at the end plays from the start again.
+  if (sewnStitches >= design.stitches) showSewOut(0);
+  const perTick = Math.max(1, Math.ceil(design.stitches / (SEW_OUT_SECONDS * 30)));
+  playTimer = setInterval(() => {
+    if (previewDesign !== design) return setPlaying(false);
+    showSewOut(sewnStitches + perTick);
+    if (sewnStitches >= design.stitches) setPlaying(false);
+  }, 1000 / 30);
+}
+
+/** Shows the player for a design, set to the finished design; hides it for anything else. */
+function resetPlayer(design) {
+  setPlaying(false);
+  sewnStitches = Infinity;
+  byId("player").classList.toggle("hidden", !design);
+  if (!design) return;
+  byId("sewOut").max = design.stitches;
+  // The finished design shows the longest label: size the label to fit it.
+  const label = byId("sewOutLabel");
+  label.style.width = "";
+  showSewOut(design.stitches);
+  label.style.width = Math.ceil(label.getBoundingClientRect().width) + "px";
+}
+
+byId("playButton").onclick = () => setPlaying(true);
+byId("stopButton").onclick = () => setPlaying(false);
+byId("sewOut").oninput = (event) => {
+  setPlaying(false);
+  showSewOut(Number(event.target.value));
+};
+
+/**
+ * Fills the pills under the preview. Each kind of file gets only the facts
+ * that mean something for it: facts is a list of [label, value] pairs.
+ */
+function setFacts(facts) {
+  byId("facts").style.setProperty("--columns", Math.min(facts.length, 3));
+  byId("facts").replaceChildren(...facts.map(([label, value]) => {
+    const fact = document.createElement("div");
+    fact.innerHTML = "<small></small><b></b>";
+    fact.querySelector("small").textContent = label;
+    fact.querySelector("b").textContent = value;
+    return fact;
+  }));
+}
+
+/** The pills for a file, with every value still unknown ("–", or "…" while loading). */
+function emptyFacts(file, value) {
+  const size = ["File size", formatBytes(file.size)];
+  if (DESIGN_EXTENSION.test(file.path)) {
+    return [["Size", value], ["Stitches", value], ["Colors", value]];
+  }
+  if (imageType(file.path)) return [["Dimensions", value], size];
+  if (TEXT_EXTENSION.test(file.path)) return [["Lines", value], size];
+  return [size];
 }
 
 function setPreviewMessage(text) {
@@ -1842,13 +2217,30 @@ function setPreviewMessage(text) {
   byId("previewMessage").classList.toggle("hidden", !text);
 }
 
+function showPreviewText(text) {
+  const box = byId("previewText");
+  box.classList.toggle("hidden", text === null);
+  box.textContent = text || "";
+  box.scrollTop = 0;
+}
+
+function showPreviewImage(url) {
+  const image = byId("previewImage");
+  image.classList.toggle("hidden", !url);
+  if (url) image.src = url;
+  else image.removeAttribute("src");
+}
+
 function clearSelection() {
   selected = null;
   previewDesign = null;
+  resetPlayer(null);
   drawPreview();
+  showPreviewImage(null);
+  showPreviewText(null);
   byId("designName").textContent = "No design selected";
   byId("designColors").textContent = "";
-  setFacts("–", "–", "–");
+  setFacts([["Size", "–"], ["Stitches", "–"], ["Colors", "–"]]);
   setPreviewMessage("Pick a design to preview it");
   byId("downloadButton").classList.add("disabled");
   byId("deleteButton").disabled = true;
@@ -1860,10 +2252,13 @@ async function selectFile(file, row) {
   if (row) row.classList.add("selected");
 
   previewDesign = null;
+  resetPlayer(null);
   drawPreview();
+  showPreviewImage(null);
+  showPreviewText(null);
   byId("designName").textContent = fileName(file.path);
   byId("designColors").textContent = "";
-  setFacts("…", "…", "…");
+  setFacts(emptyFacts(file, "…"));
   setPreviewMessage("Loading…");
   byId("downloadButton").classList.add("disabled");
   byId("deleteButton").disabled = false;
@@ -1875,7 +2270,7 @@ async function selectFile(file, row) {
   } catch (error) {
     if (selected === file) {
       setPreviewMessage("Could not read the file");
-      setFacts("–", "–", "–");
+      setFacts(emptyFacts(file, "–"));
     }
     return;
   }
@@ -1886,20 +2281,52 @@ async function selectFile(file, row) {
   download.download = fileName(file.path);
   download.classList.remove("disabled");
 
+  if (result.text) {
+    setPreviewMessage("");
+    const { text, cut } = result.text;
+    showPreviewText(cut ? text + "\n\n… (only the first 64 KB is shown; download for the rest)" : text);
+    const lines = text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0;
+    setFacts([["Lines", (cut ? "over " : "") + lines.toLocaleString()], ["File size", formatBytes(file.size)]]);
+    return;
+  }
+
+  if (result.image) {
+    setPreviewMessage("");
+    showPreviewImage(result.image);
+    const image = byId("previewImage");
+    try {
+      await image.decode();
+    } catch (error) {
+      if (selected === file) {
+        showPreviewImage(null);
+        setPreviewMessage("Could not show this image");
+        setFacts(emptyFacts(file, "–"));
+      }
+      return;
+    }
+    if (selected !== file) return;
+    // An SVG has no fixed pixel size; the browser makes one up when it has none of its own.
+    const size = imageType(file.path) === "image/svg+xml" ? "Vector" :
+      image.naturalWidth + " × " + image.naturalHeight + " px";
+    setFacts([["Dimensions", size], ["File size", formatBytes(file.size)]]);
+    return;
+  }
+
   const design = result.design;
   if (!design) {
     setPreviewMessage("No preview for this format");
-    setFacts("–", "–", "–");
+    setFacts(emptyFacts(file, "–"));
     return;
   }
   setPreviewMessage("");
   previewDesign = design;
   drawPreview();
-  setFacts(
-    (design.width / 10).toFixed(0) + " × " + (design.height / 10).toFixed(0) + " mm",
-    design.stitches.toLocaleString(),
-    design.blocks.length
-  );
+  resetPlayer(design);
+  setFacts([
+    ["Size", (design.width / 10).toFixed(0) + " × " + (design.height / 10).toFixed(0) + " mm"],
+    ["Stitches", design.stitches.toLocaleString()],
+    ["Colors", design.blocks.length],
+  ]);
   for (const block of design.blocks.slice(0, 12)) {
     const swatch = document.createElement("i");
     swatch.style.background = block.color;
@@ -2123,6 +2550,7 @@ byId("themeButton").onclick = () => {
   localStorage.setItem("ec-theme", theme);
   applyTheme();
   updateThemeButton();
+  setPreviewBackground(localStorage.getItem("ec-background")); // the picker shows the theme's color
 };
 updateThemeButton();
 

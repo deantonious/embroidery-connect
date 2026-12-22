@@ -10,8 +10,14 @@
 // is never formatted on its own once it has been set up: storage_ok() turns false instead and
 // the rest of the stick keeps running. The host sees nothing until storage_start_usb().
 esp_err_t storage_init(void);
-// Exposes the drive to the USB host. Does nothing, successfully, when the volume is not ok or USB
-// already runs.
+/**
+ * @brief Shows the drive to the USB host.
+ *
+ * Kept apart from storage_init() so the firmware can fix up the drive first, before the host has
+ * seen it. Does nothing when the volume is unusable or USB has already started.
+ *
+ * @return ESP_OK on success, or the error from installing the USB driver.
+ */
 esp_err_t storage_start_usb(void);
 const char *storage_backend_name(void);
 bool storage_ok(void);
@@ -33,5 +39,16 @@ bool storage_is_local(void);
 bool storage_usb_host_connected(void);
 // Only valid between storage_begin_local() and storage_end_local().
 esp_err_t storage_space(uint64_t *total_bytes, uint64_t *free_bytes);
+/**
+ * @brief Sets or clears the FAT read-only attribute of a file at the top of the drive.
+ *
+ * Only valid between storage_begin_local() and storage_end_local().
+ *
+ * @param name      File name, without a path.
+ * @param read_only true to set the attribute, false to clear it.
+ * @return ESP_OK on success, ESP_ERR_NOT_FOUND if there is no such file,
+ *         ESP_ERR_INVALID_STATE if the drive is not mounted locally, or ESP_FAIL on another error.
+ */
+esp_err_t storage_set_read_only(const char *name, bool read_only);
 // Explicit re-format of the internal volume. Not supported on a TF card.
 esp_err_t storage_format(void);

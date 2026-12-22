@@ -23,6 +23,7 @@
 
 #include "board.h"
 #include "catalog.h"
+#include "device_info.h"
 #include "display.h"
 #include "http_api.h"
 #include "status_led.h"
@@ -357,6 +358,10 @@ static bool utf8_valid(const char *s, size_t n)
 
 static bool path_is_valid(const char *p)
 {
+    // The info file is the device's own: shown on the drive, but never listed, replaced or deleted here.
+    if (device_info_is_path(p)) {
+        return false;
+    }
     size_t n = strlen(p);
     if (n < 1 || n > REL_MAX || !utf8_valid(p, n)) {
         return false;
@@ -848,7 +853,7 @@ static void list_walk(listing_t *l, char *path, int depth)
     size_t base = strlen(path);
     struct dirent *e;
     while (l->count < MAX_LIST && !l->oom && (e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.') {
+        if (e->d_name[0] == '.' || (depth == 0 && device_info_is_path(e->d_name))) {
             continue;
         }
         size_t n = strlen(e->d_name);
