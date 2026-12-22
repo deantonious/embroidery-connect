@@ -8,6 +8,7 @@
 
 #if BOARD_HAS_LCD
 
+#include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -42,6 +43,7 @@ static const char *TAG = "display";
 #define CHUNK_EVERY_US  (3 * 1000000LL)
 #define CHUNK_BUDGET_MS 1000
 #define DESIGN_SLIDES   3
+#define TRANSITION_US   280000
 #define QR_VERSION      4
 
 _Static_assert(17 + 4 * QR_VERSION == SCREEN_QR_MAX, "QR buffer size");
@@ -359,17 +361,42 @@ static void model_slideshow(screen_model_t *m, int64_t now, transfer_t *transfer
     }
 }
 
-static void draw(void)
+// old_model slides out to the left while new_model, ox - GFX_W behind it, slides in; NULL: only new_model.
+static bool draw_frame(const screen_model_t *old_model, const screen_model_t *new_model, int ox)
 {
     for (int y = 0; y < GFX_H; y += GFX_STRIP_H) {
-        gfx_t g = {.px = s_strip, .y0 = y, .h = GFX_STRIP_H};
-        screens_draw(&s_model, &g);
+        gfx_t g = {.px = s_strip, .y0 = y, .h = GFX_STRIP_H, .ox = ox};
+        if (old_model != NULL) {
+            g.ox = ox - GFX_W;
+            screens_draw(old_model, &g);
+            g.ox = ox;
+        }
+        screens_draw(new_model, &g);
         esp_err_t err = lcd_panel_draw_strip(y, GFX_STRIP_H, s_strip);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "draw: %s", esp_err_to_name(err));
+            return false;
+        }
+    }
+    return true;
+}
+
+// Timed rather than counted in frames, so that an upload slowing us down only drops frames.
+// Each strip waits for its transfer, which lets other tasks run.
+static void slide_to_next_page(void)
+{
+    int64_t start = esp_timer_get_time();
+    for (;;) {
+        float left = 1 - (float)(esp_timer_get_time() - start) / TRANSITION_US;
+        if (left <= 0) {
+            break;
+        }
+        // Ease out.
+        if (!draw_frame(&s_drawn, &s_model, (int)lroundf(GFX_W * left * left * left))) {
             return;
         }
     }
+    draw_frame(NULL, &s_model, 0);
 }
 
 static void update_backlight(int64_t now, bool slideshow)
@@ -419,6 +446,7 @@ static void display_task(void *arg)
 {
     uint32_t drawn_generation = 0;
     bool drawn = false;
+    int drawn_page = 0; // slideshow step + 1; 0 = not the slideshow
     TickType_t last_wake = xTaskGetTickCount();
 
     for (;;) {
@@ -436,13 +464,22 @@ static void display_task(void *arg)
             s_show.running = false;
         }
 
+        int page = slideshow ? s_show.step + 1 : 0;
         if (!drawn || memcmp(&s_model, &s_drawn, sizeof(s_model)) != 0 ||
             (s_model.id == SCREEN_DESIGN && generation != drawn_generation)) {
-            draw();
-            s_drawn = s_model;
+            if (page != 0 && drawn_page != 0 && page != drawn_page) {
+                slide_to_next_page();
+                // Don't run the ticks the animation took in a burst.
+                last_wake = xTaskGetTickCount();
+            } else {
+                draw_frame(NULL, &s_model, 0);
+            }
+            // memcpy, so that the padding stays equal for the memcmp.
+            memcpy(&s_drawn, &s_model, sizeof(s_drawn));
             drawn_generation = generation;
             drawn = true;
         }
+        drawn_page = page;
         update_backlight(now, slideshow);
         continue_scan(now, transfer.phase != TRANSFER_RECEIVING && transfer.phase != TRANSFER_SAVING);
 

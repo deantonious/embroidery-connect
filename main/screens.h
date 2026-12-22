@@ -52,5 +52,7 @@ typedef struct {
     uint8_t qr[SCREEN_QR_MAX][(SCREEN_QR_MAX + 7) / 8];
 } screen_model_t;
 
+#define SCREEN_PAIRING_SECONDS 120
+
 /* Draws one strip; call for y0 = 0, 16, ... 64. */
 void screens_draw(const screen_model_t *m, gfx_t *g);

@@ -266,18 +266,28 @@ The flashes wait until writing and the USB reconnect are over, so they appear on
 
 LilyGO T-Dongle-S3 only: its 160x80 LCD shows what the device is doing. When several apply, the first row that matches wins.
 
+| | | |
+| :---: | :---: | :---: |
+| <img src="docs/screen/access.png" width="240" alt="Screen showing the access code 1234 5678 on eight tiles, with embroidery-connect.local and the IP address"><br>Access code | <img src="docs/screen/storage.png" width="240" alt="Screen showing a ring at 24 percent used beside 24.2 GB free, 14 designs and a connected machine"><br>Storage | <img src="docs/screen/design.png" width="240" alt="Screen showing the preview of a flower design with its size, stitch count, thread colors and position"><br>Design |
+| <img src="docs/screen/setup.png" width="240" alt="Screen showing the setup Wi-Fi QR code, the network name and the access code"><br>Wi-Fi setup | <img src="docs/screen/receiving.png" width="240" alt="Screen showing a file arriving with a progress bar at 63 percent"><br>Receiving | <img src="docs/screen/saved.png" width="240" alt="Screen showing a check mark and Saved"><br>Saved |
+| <img src="docs/screen/pairing.png" width="240" alt="Screen showing the access code during the pairing window with the seconds left"><br>Pairing |  |  |
+
+These pictures are rendered from the firmware's drawing code with made-up data, not photos of a device.
+
+When it shows what:
+
 | When | Screen |
 | --- | --- |
-| Starting up | **Embroidery Connect**, "Starting..." |
+| Starting up | The logo, **Embroidery Connect**, "Starting…" |
 | The drive can't be read | **Storage error** |
 | BOOT held for 2 s, then 5 s | **Keep holding to forget Wi-Fi**, then **Forgetting Wi-Fi** |
-| A file is arriving | **Receiving** with the name and a progress bar, then **Saving...** (when the file was buffered in memory), then **Saved** or **Failed** for 3 s |
+| A file is arriving | **Receiving** with the name and a progress bar, then **Saving…** (when the file was buffered in memory), then **Saved** or **Failed** for 3 s |
 | Pairing window open (on your Wi-Fi) | The access code and the seconds left |
 | Setup network is open | A QR code that joins it, the network name and the access code |
 | Joining Wi-Fi | **Joining Wi-Fi**, or **Wi-Fi failed** with the reason |
 | Otherwise | The slideshow |
 
-The slideshow goes round: the access code (with the `.local` name and IP address), then storage (free space, number of designs, whether a machine is connected), then up to three designs. Each later round shows the next designs. A design you have just sent is shown first. A design screen has a preview, the file name, the size in mm, stitches, colors and its position, such as 2/14; if the file can't be read, it shows the file type and size instead.
+The slideshow goes round: the access code (with the `.local` name and IP address), then storage (free space, number of designs, whether a machine is connected), then up to three designs. Each later round shows the next designs. A design you have just sent is shown first. A design screen has a preview, the file name, the size in mm, stitches, a dot for each thread color and its position, such as 2/14; if the file can't be read, it shows the file type, "Can't preview" and the file size instead. Slideshow pages slide from one to the next.
 
 > **The access code is always visible in the rotation.** Anyone who can see the screen and is on the same Wi-Fi could send or delete files.
 
@@ -370,4 +380,4 @@ This firmware is free and always will be. If it saved you a trip to the machine 
 
 MIT. See [LICENSE](LICENSE).
 
-The screen uses the Spleen font by Frederic Cambus, under the BSD-2-Clause license; the notice is in [`main/font_spleen.c`](main/font_spleen.c).
+The screen uses the Nunito font by The Nunito Project Authors, under the SIL Open Font License 1.1; the notice is in [`main/font_nunito.c`](main/font_nunito.c).

@@ -24,6 +24,7 @@
 #define DRAW_STEP_BUDGET 3000000
 #define BACKGROUND 0xF4EFE6
 #define COLOR_TABLE 256
+#define MAX_DISTINCT 64
 
 typedef enum { FORMAT_NONE, FORMAT_PES, FORMAT_PEC, FORMAT_JEF, FORMAT_DST, FORMAT_EXP } format_t;
 
@@ -54,6 +55,8 @@ typedef struct {
     int32_t x, y;
     bool in_line, block_counted;
     uint32_t color, stitches, colors;
+    uint16_t distinct[MAX_DISTINCT];
+    uint8_t distinct_count;
     int32_t min_x, min_y, max_x, max_y;
 
     /* drawing; canvas is NULL during the bounds pass */
@@ -181,6 +184,20 @@ static void new_color(reader_t *r, uint32_t color)
     r->block_counted = false;
 }
 
+/* Remembers a thread color that is actually sewn. */
+static void add_swatch(reader_t *r)
+{
+    uint16_t color = GFX_RGB(r->color >> 16 & 0xFF, r->color >> 8 & 0xFF, r->color & 0xFF);
+    for (int i = 0; i < r->distinct_count; i++) {
+        if (r->distinct[i] == color) {
+            return;
+        }
+    }
+    if (r->distinct_count < MAX_DISTINCT) {
+        r->distinct[r->distinct_count++] = color;
+    }
+}
+
 /* Moves by (dx, dy). A jump moves without sewing and ends the current line. */
 static void move(reader_t *r, int32_t dx, int32_t dy, bool jump)
 {
@@ -195,6 +212,7 @@ static void move(reader_t *r, int32_t dx, int32_t dy, bool jump)
             if (!r->block_counted) {
                 r->block_counted = true;
                 r->colors++;
+                add_swatch(r);
             }
         }
         add_point(r, x, y);
@@ -395,6 +413,7 @@ static bool walk(reader_t *r, format_t format)
 {
     r->x = r->y = 0;
     r->stitches = r->colors = 0;
+    r->distinct_count = 0;
     r->min_x = r->min_y = INT32_MAX;
     r->max_x = r->max_y = INT32_MIN;
 
@@ -483,7 +502,11 @@ static bool render(reader_t *r, format_t format, design_info_t *info, uint16_t *
         .height = clamp_u16((int64_t)r->max_y - r->min_y),
         .stitches = r->stitches,
         .colors = clamp_u16(r->colors),
+        .swatch_count = r->distinct_count,
     };
+    for (int i = 0; i < r->distinct_count && i < DESIGN_SWATCHES; i++) {
+        found.swatches[i] = r->distinct[i];
+    }
 
     r->canvas = calloc(1, CANVAS_BYTES);
     if (r->canvas == NULL) {

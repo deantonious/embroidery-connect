@@ -1,90 +1,108 @@
 #!/usr/bin/env python3
-"""Converts the Spleen BDF fonts into main/font_spleen.c.
+"""Rasterises Nunito into main/font_nunito.c, 4 bits of coverage per pixel.
 
-Usage: python tools/make_font.py <directory with spleen-*.bdf and LICENSE>
+Usage: python tools/make_font.py <directory with Nunito-wght.ttf and OFL.txt>
+Needs Pillow. Both files are in google/fonts, ofl/nunito.
 """
 import pathlib
 import sys
 
-SIZES = [(6, 12), (8, 16), (16, 32)]
-# The order gfx.c indexes by: printable ASCII, Latin-1, then the "missing" box.
-CODEPOINTS = list(range(0x20, 0x7F)) + list(range(0xA0, 0x100))
+from PIL import Image, ImageDraw, ImageFont
+
+SCALE = 8  # supersampling
+GAMMA = 0.8  # thickens thin strokes, which otherwise fade on a dark background
+# The order gfx.c indexes by: printable ASCII, Latin-1, the ellipsis, then the "missing" box.
+TEXT = [*range(0x20, 0x7F), *range(0xA0, 0x100), 0x2026, None]
+DIGITS = list(range(0x30, 0x3A))
+# name, pixel size, weight, characters
+FONTS = [("small", 12, 700, TEXT), ("medium", 15, 700, TEXT), ("digits", 24, 800, DIGITS)]
+
+BOX = 64  # canvas, in output pixels
+ORIGIN_X, BASELINE = 16, 40
 
 
-def read_bdf(path):
-    glyphs = {}
-    box = None
-    code = bbx = rows = None
-    for line in path.read_text(encoding="latin-1").splitlines():
-        word, _, rest = line.partition(" ")
-        if word == "FONTBOUNDINGBOX":
-            box = [int(v) for v in rest.split()]
-        elif word == "ENCODING":
-            code = int(rest.split()[0])
-        elif word == "BBX":
-            bbx = [int(v) for v in rest.split()]
-        elif word == "BITMAP":
-            rows = []
-        elif word == "ENDCHAR":
-            glyphs[code] = (bbx, rows)
-            rows = None
-        elif rows is not None:
-            rows.append(line.strip())
-    return box, glyphs
+class Face:
+    def __init__(self, path, size, weight):
+        self.font = ImageFont.truetype(str(path), size * SCALE)
+        self.font.set_variation_by_axes([weight])
+        # Stretched vertically so that the x-height ends on a pixel boundary: much crisper at 1:1.
+        x_height = -self.font.getbbox("x", anchor="ls")[1] / SCALE
+        self.stretch = round(x_height) / x_height
+
+    def coverage(self, char):
+        big = Image.new("L", (BOX * SCALE, BOX * SCALE))
+        ImageDraw.Draw(big).text((ORIGIN_X * SCALE, BASELINE * SCALE), char, font=self.font, fill=255, anchor="ls")
+        tall = big.resize((BOX * SCALE, round(BOX * SCALE * self.stretch)), Image.BILINEAR)
+        moved = Image.new("L", big.size)
+        moved.paste(tall, (0, round(BASELINE * SCALE * (1 - self.stretch))))
+        return moved.reduce(SCALE).point(lambda v: (round(255 * (v / 255) ** GAMMA) * 15 + 127) // 255)
+
+    def advance(self, char):
+        return round(self.font.getlength(char) / SCALE)
 
 
-def place(cell_w, cell_h, box, glyph):
-    """The glyph's rows inside the font cell, each an int with bit cell_w-1 leftmost."""
-    (w, h, x, y), rows = glyph
-    _, box_h, box_x, box_y = box
-    top = (box_h + box_y) - (y + h)
-    cell = [0] * cell_h
-    for i, text in enumerate(rows):
-        bits = int(text, 16) >> (len(text) * 4 - w)
-        for col in range(w):
-            cx, cy = x - box_x + col, top + i
-            if bits >> (w - 1 - col) & 1 and 0 <= cx < cell_w and 0 <= cy < cell_h:
-                cell[cy] |= 1 << (cell_w - 1 - cx)
-    return cell
+def missing_box(cap_height):
+    image = Image.new("L", (BOX, BOX))
+    ImageDraw.Draw(image).rectangle(
+        (ORIGIN_X + 1, BASELINE - cap_height, ORIGIN_X + cap_height * 2 // 3, BASELINE - 1), outline=12)
+    return image, cap_height * 2 // 3 + 2
 
 
-def missing_box(w, h):
-    left, right, top, bottom = 1, w - 2, h // 6, h - 1 - h // 6
-    full = sum(1 << (w - 1 - x) for x in range(left, right + 1))
-    sides = (1 << (w - 1 - left)) | (1 << (w - 1 - right))
-    return [full if y in (top, bottom) else sides if top < y < bottom else 0 for y in range(h)]
+def pack(values):
+    """Two pixels per byte, high nibble first, rows not padded."""
+    values = values + [0] * (len(values) % 2)
+    return [values[i] << 4 | values[i + 1] for i in range(0, len(values), 2)]
+
+
+def convert(face, codes):
+    cap = face.coverage("H").getbbox()
+    cap_height = BASELINE - cap[1]
+    same = max(face.advance(chr(c)) for c in DIGITS) if codes == DIGITS else 0
+    glyphs, data = [], []
+    for code in codes:
+        if code is None:
+            image, advance = missing_box(cap_height)
+        else:
+            image, advance = face.coverage(chr(code)), same or face.advance(chr(code))
+        ink = image.getbbox()
+        if ink is None:
+            glyphs.append((code, len(data), 0, 0, 0, 0, advance))
+            continue
+        left, top, right, bottom = ink
+        glyphs.append((code, len(data), right - left, bottom - top, left - ORIGIN_X,
+                       top - (BASELINE - cap_height), advance))
+        data += pack(list(image.crop(ink).getdata()))
+    return cap_height, glyphs, data
 
 
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     source = pathlib.Path(sys.argv[1])
-    licence = (source / "LICENSE").read_text(encoding="utf-8").strip()
+    licence = (source / "OFL.txt").read_text(encoding="utf-8").strip()
 
-    out = ["/*", " * Generated by tools/make_font.py from the Spleen bitmap fonts. Do not edit.", " *"]
+    out = ["/*", " * Generated by tools/make_font.py from Nunito. Do not edit.", " *"]
     out += [(" * " + line).rstrip() for line in licence.splitlines()]
-    out += [" */", '#include "gfx.h"', ""]
+    out += [" */", '#include "gfx.h"']
 
-    for w, h in SIZES:
-        box, glyphs = read_bdf(source / f"spleen-{w}x{h}.bdf")
-        absent = [c for c in CODEPOINTS if c not in glyphs]
-        if absent:
-            print(f"{w}x{h}: {len(absent)} glyphs absent, drawn as boxes", file=sys.stderr)
-        cells = [place(w, h, box, glyphs[c]) if c in glyphs else missing_box(w, h) for c in CODEPOINTS]
-        cells.append(missing_box(w, h))
-        bytes_per_row = (w + 7) // 8
-        out.append(f"static const uint8_t bits_{w}x{h}[] = {{")
-        for code, cell in zip(CODEPOINTS + [None], cells):
-            data = b"".join((row << (bytes_per_row * 8 - w)).to_bytes(bytes_per_row, "big") for row in cell)
-            name = "missing" if code is None else f"U+{code:04X}"
-            out.append(f"    /* {name} */")
-            for i in range(0, len(data), 16):
-                out.append("    " + " ".join(f"0x{b:02x}," for b in data[i:i + 16]))
-        out += ["};", f"const gfx_font_t gfx_font_{w}x{h} = {{{w}, {h}, {bytes_per_row}, bits_{w}x{h}}};", ""]
+    total = 0
+    for name, size, weight, codes in FONTS:
+        cap_height, glyphs, data = convert(Face(source / "Nunito-wght.ttf", size, weight), codes)
+        assert len(data) <= 0xFFFF
+        total += len(data) + 8 * len(glyphs)
+        out += ["", f"static const uint8_t bits_{name}[] = {{"]
+        out += ["    " + " ".join(f"0x{b:02x}," for b in data[i:i + 16]) for i in range(0, len(data), 16)]
+        out += ["};", "", f"static const gfx_glyph_t glyphs_{name}[] = {{"]
+        for code, offset, w, h, x, y, advance in glyphs:
+            label = "missing" if code is None else f"U+{code:04X}"
+            out.append(f"    {{{offset}, {w}, {h}, {x}, {y}, {advance}}}, /* {label} */")
+        out += ["};",
+                f"const gfx_font_t gfx_font_{name} = {{{cap_height}, {int(codes == DIGITS)}, "
+                f"glyphs_{name}, bits_{name}}};"]
 
-    target = pathlib.Path(__file__).resolve().parent.parent / "main" / "font_spleen.c"
-    target.write_text("\n".join(out), encoding="utf-8", newline="\n")
-    print(f"wrote {target}")
+    target = pathlib.Path(__file__).resolve().parent.parent / "main" / "font_nunito.c"
+    target.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote {target}, {total} bytes of font data")
 
 
 if __name__ == "__main__":

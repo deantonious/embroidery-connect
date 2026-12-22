@@ -17,7 +17,7 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | `main/status_led.c` | The single status LED (WS2812, APA102 or none) |
 | `main/display.c` | The screen task (T-Dongle-S3): what is shown when, the slideshow, dimming |
 | `main/screens.c` | Draws each screen from a plain model |
-| `main/gfx.c`, `main/font_spleen.c` | Drawing into a strip buffer; the generated Spleen font (don't edit by hand) |
+| `main/gfx.c`, `main/font_nunito.c`, `main/icons.c` | Drawing into a strip buffer; the generated Nunito font and icons (don't edit by hand) |
 | `main/lcd_panel.c` | ST7735 setup, pixel transfer and backlight |
 | `main/catalog.c` | The list of designs and their cached previews in the `thumbs` partition |
 | `main/design_preview.c` | Reads PES, PEC, JEF, DST and EXP files and renders a preview |
@@ -27,7 +27,8 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | `main/web/index.html` | The device's web page, embedded in the firmware |
 | `main/web/setup.html` | The Wi-Fi setup page, embedded in the firmware |
 | `tools/manager.html` | Standalone manager page, opened from disk, talks to devices over CORS |
-| `tools/make_font.py` | Generates `main/font_spleen.c` from the Spleen BDF fonts |
+| `tools/make_font.py` | Generates `main/font_nunito.c` from the Nunito TTF |
+| `tools/make_icons.py` | Generates `main/icons.c` and `icons.h`: the screen's icons and the logo |
 | `boards/*.defaults` | sdkconfig overlays per board, layered on `sdkconfig.defaults` |
 | `partitions_4mb.csv`, `partitions_16mb.csv` | Partition tables: app (limit 0x180000 on all boards) and the FAT `storage` partition; the 16 MB table also has `thumbs` for design previews |
 | `docs/` | Images used by the README |

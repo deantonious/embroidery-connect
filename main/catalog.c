@@ -33,7 +33,7 @@ static const char *TAG = "catalog";
 #define IMAGE_BYTES   (PREVIEW_SIZE * PREVIEW_SIZE * 2)
 #define META_OFFSET   IMAGE_BYTES
 #define META_MAGIC    0x54434345u // "ECCT"
-#define META_VERSION  1
+#define META_VERSION  2
 #define PATH_MAX_LEN  95
 #define WALK_PATH_BUF 160
 #define MAX_DEPTH     3
