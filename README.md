@@ -34,6 +34,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)
 - [Manager page](#manager-page)
 - [Status light](#status-light)
+- [Screen](#screen)
 - [Reliability](#reliability)
 - [HTTP API](#http-api)
 - [Sending a design](#sending-a-design)
@@ -49,6 +50,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 🔄 **The machine always sees new files.** After a change the stick replugs itself so the machine rescans.
 - 📱 **Easy setup.** A captive-portal Wi-Fi network (**Embroidery Connect Setup**) walks you through joining your network.
 - 💡 **Status light.** One RGB LED shows what the stick is doing.
+- 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -80,7 +82,7 @@ The board must use the ESP32-S3's native USB pins (GPIO19/20) for its USB plug. 
 | Board | Display | Status | Notes |
 | --- | --- | --- | --- |
 | [Waveshare ESP32-S3-Zero](https://docs.waveshare.com/ESP32-S3-Zero) | none | ✅ Tested | 4 MB flash, 2 MB PSRAM, WS2812 RGB LED on GPIO21, BOOT button. About 2.4 MB internal FAT16 drive. Tested end-to-end with a real embroidery machine: drive detection, sends, re-scan after reconnect, deletes. Build defaults: `boards/s3_zero.defaults`. |
-| LilyGO T-Dongle-S3 | 0.96" ST7735 LCD (non-touch), not used yet | 🧪 Builds, untested | APA102 LED on GPIO40/39, TF card slot (falls back to about 12 MB internal flash). The SD pins in `main/board.h` are **unverified**. Build defaults: `boards/t_dongle_s3.defaults`. |
+| LilyGO T-Dongle-S3 | 0.96" 160x80 ST7735 LCD (non-touch), see [Screen](#screen) | ✅ Tested (screen still being tested) | APA102 LED on GPIO40/39, TF card slot (falls back to about 12 MB internal flash). A contributor confirmed the board, Wi-Fi setup, uploads, deletes and the SD slot on a bernette b79 (issue #1). The LCD support is new and still being tested on hardware. Build defaults: `boards/t_dongle_s3.defaults`. |
 | Generic headless ESP32-S3 | none | 🧪 Builds, untested | 4 MB flash, about 2.4 MB internal drive, optional WS2812 on a GPIO you pick (`EC_GENERIC_LED_GPIO`). Build defaults: `boards/generic_headless.defaults`. |
 | Waveshare ESP32-S3-LCD-1.47 | 1.47" ST7789, non-touch | 🗺️ Planned | TF slot, RGB LED |
 | Waveshare ESP32-S3-GEEK | 1.14" LCD, non-touch | 🗺️ Planned | USB-A plug, TF slot |
@@ -96,7 +98,7 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 **Hardware testing**
 
 - [x] Waveshare ESP32-S3-Zero
-- [ ] LilyGO T-Dongle-S3 (including verifying the SD pins)
+- [x] LilyGO T-Dongle-S3 (including verifying the SD pins)
 - [ ] Generic headless ESP32-S3
 - [ ] Boards with non-touch displays: Waveshare ESP32-S3-LCD-1.47, Waveshare ESP32-S3-GEEK, M5Stack AtomS3
 - [ ] Headless: M5Stack AtomS3U, ESP32-S3-DevKitC-1
@@ -104,11 +106,11 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 
 **Displays (non-touch)**
 
-- [ ] Show status, IP address, hostname and the pairing code on screen
-- [ ] Show a QR code for the setup Wi-Fi
-- [ ] Show send progress
+- [x] Show status, IP address, hostname and the pairing code on screen
+- [x] Show a QR code for the setup Wi-Fi
+- [x] Show send progress
 - [ ] A display abstraction, so each board only declares its panel
-- [ ] Use the T-Dongle-S3's LCD
+- [x] Use the T-Dongle-S3's LCD
 
 **Firmware**
 
@@ -120,7 +122,7 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 - [x] Status light
 - [ ] SNTP, so file dates aren't 1980 (there is no clock today)
 - [ ] OTA updates over Wi-Fi
-- [ ] Verify the T-Dongle-S3 SD pins
+- [x] Verify the T-Dongle-S3 SD pins
 - [ ] Batches and larger-than-RAM uploads without holding the drive for the whole transfer
 - [ ] A machine compatibility list
 
@@ -134,6 +136,7 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 | Machine | Result | Notes |
 | --- | --- | --- |
 | Brother Innov-is 750E | ✅ Works | Waveshare ESP32-S3-Zero. Drive detection, sends from ZigZag Studio and the manager page, rescan after the stick reconnects, deletes. |
+| bernette b79 | ✅ Works | LilyGO T-Dongle-S3. Confirmed by a contributor: the board, Wi-Fi setup, uploads, deletes and the SD slot (issue #1). |
 | (add yours) | | |
 
 Got it working, or not, on your machine? Please open an issue with the machine model, the board and what you saw. Every report helps the compatibility list.
@@ -148,6 +151,8 @@ idf.py -B build-s3zero -D SDKCONFIG=build-s3zero/sdkconfig \
 ```
 
 To flash, hold **BOOT** while plugging the board into your computer, then run `idf.py -B build-s3zero -p COMx flash`. Unplug it and plug it back in to run.
+
+**Updating a T-Dongle-S3:** its partition table changed (design previews get their own area), so do a full `idf.py flash`. Designs in internal storage are kept.
 
 The native USB port is used for the flash drive, so logs come out on UART0 (TX GPIO43) at 115200 baud.
 
@@ -169,7 +174,7 @@ Hold **BOOT** for 5 seconds (white blinking, then solid red) to forget Wi-Fi and
 
 ## Access code and pairing
 
-Sending files needs an 8-digit access code. It is shown on the setup page and on the Saved page, so note it then.
+Sending files needs an 8-digit access code. It is shown on the setup page and on the Saved page, so note it then. A T-Dongle-S3 also shows it on its [screen](#screen).
 
 If you lost it, press **BOOT** once (a tap under 2 seconds) while the stick is on your Wi-Fi. The light pulses purple for 120 seconds, and pressing again extends the window. Open `http://embroidery-connect.local` in that time and the code fills in by itself; the page also lists it under "Access code" so you can copy it into ZigZag. The window closes shortly after a client sends the correct code.
 
@@ -256,6 +261,45 @@ Each strip shows about 4 seconds of the light, left to right; gaps are the light
 
 The flashes wait until writing and the USB reconnect are over, so they appear once the machine can see the file. A board without a light skips all of this.
 
+## Screen
+
+LilyGO T-Dongle-S3 only: its 160x80 LCD shows what the device is doing. When several apply, the first row that matches wins.
+
+| When | Screen |
+| --- | --- |
+| Starting up | **Embroidery Connect**, "Starting..." |
+| The drive can't be read | **Storage error** |
+| BOOT held for 2 s, then 5 s | **Keep holding to forget Wi-Fi**, then **Forgetting Wi-Fi** |
+| A file is arriving | **Receiving** with the name and a progress bar, then **Saving...** (when the file was buffered in memory), then **Saved** or **Failed** for 3 s |
+| Pairing window open (on your Wi-Fi) | The access code and the seconds left |
+| Setup network is open | A QR code that joins it, the network name and the access code |
+| Joining Wi-Fi | **Joining Wi-Fi**, or **Wi-Fi failed** with the reason |
+| Otherwise | The slideshow |
+
+The slideshow goes round: the access code (with the `.local` name and IP address), then storage (free space, number of designs, whether a machine is connected), then up to three designs. Each later round shows the next designs. A design you have just sent is shown first. A design screen has a preview, the file name, the size in mm, stitches, colors and its position, such as 2/14; if the file can't be read, it shows the file type and size instead.
+
+> **The access code is always visible in the rotation.** Anyone who can see the screen and is on the same Wi-Fi could send or delete files.
+
+The setup QR code is small. The network name is next to it in case a phone can't scan it.
+
+The screen dims after 5 minutes without activity. Pressing BOOT, a transfer, a change of screen (other than the slideshow moving on) or a machine connecting or disconnecting wakes it. It stays bright during setup and pairing.
+
+### Design previews
+
+The screen previews PES, PEC, JEF, DST and EXP files, for up to 128 designs. JEF, DST and EXP colors are stand-ins.
+
+Previews are made at power-on, before the machine sees the drive, and after each send (also after a delete or rescan), never while a machine is using the drive. On a start with many new designs the drive can appear up to about 5 s later. Designs left over are done after later sends, or while no USB host is attached. Designs copied onto the drive over USB from a PC appear after the next send or replug.
+
+### Options
+
+Under **Embroidery Connect** in `idf.py menuconfig`:
+
+| Option | Default | Does |
+| --- | --- | --- |
+| `EC_DISPLAY_ROTATE_180` | off | Turns the screen upside down, for USB ports where the device sits the other way up |
+| `EC_DISPLAY_SLIDE_S` | 5 | Seconds per slide (2 to 60) |
+| `EC_DISPLAY_DIM_AFTER_S` | 300 | Idle seconds before the screen dims to 10 % (0 = never) |
+
 ## Reliability
 
 - **Receive first, then write.** The whole upload is held in memory (PSRAM on the S3-Zero) and only when it has arrived completely is the drive taken from the machine. A dropped connection never touches the drive. If a file is too big for memory (a T-Dongle without PSRAM and a large file), it is streamed to the drive instead.
@@ -312,7 +356,7 @@ While a file is listed, written or deleted, the drive is briefly taken away from
 - **Won't join Wi-Fi.** Only 2.4 GHz networks work. A red slow blink means the password was wrong or the network wasn't found.
 - **Stick seemed to disconnect.** Check `reset` and `uptime` in `/api/status`: `brownout` points at a weak USB port, `panic` or `watchdog` at a firmware problem.
 - **Machine shows an empty file list, but the files are there on a PC.** The drive is probably FAT12, which some machines can't read. Sticks set up by early firmware could have been formatted that way. Check `fs` in `/api/status` (the stick's page also shows a warning), copy your designs off, use **Format drive** on the stick's page (FAT16, 512-byte clusters), then copy them back.
-- **Lost the access code.** Tap **BOOT** and open `http://embroidery-connect.local` within 120 seconds.
+- **Lost the access code.** Tap **BOOT** and open `http://embroidery-connect.local` within 120 seconds. A T-Dongle-S3 shows it on its screen.
 
 ## ☕ Support
 
@@ -323,3 +367,5 @@ This firmware is free and always will be. If it saved you a trip to the machine 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+The screen uses the Spleen font by Frederic Cambus, under the BSD-2-Clause license; the notice is in [`main/font_spleen.c`](main/font_spleen.c).

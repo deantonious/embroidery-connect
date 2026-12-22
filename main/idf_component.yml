@@ -3,3 +3,4 @@ dependencies:
   espressif/esp_tinyusb: "~1.7.0"
   espressif/led_strip: "^2.5.5"
   espressif/mdns: "^1.4.0"
+  espressif/qrcode: "^0.2.0"

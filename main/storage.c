@@ -228,8 +228,11 @@ static esp_err_t init_flash(void)
     return err;
 }
 
-static esp_err_t usb_start(void)
+esp_err_t storage_start_usb(void)
 {
+    if (!s_ok || s_usb_started) {
+        return ESP_OK;
+    }
     const tinyusb_config_t tusb_cfg = {0};
     esp_err_t err = tinyusb_driver_install(&tusb_cfg);
     if (err != ESP_OK) {
@@ -360,7 +363,7 @@ esp_err_t storage_init(void)
     ESP_LOGI(TAG, "%s drive: %lu sectors x %lu B", storage_backend_name(),
              (unsigned long)tinyusb_msc_storage_get_sector_count(),
              (unsigned long)tinyusb_msc_storage_get_sector_size());
-    return usb_start();
+    return ESP_OK;
 }
 
 const char *storage_backend_name(void)
@@ -442,7 +445,7 @@ esp_err_t storage_format(void)
         s_ok = true;
         status_led_set_storage_error(false);
         if (!s_usb_started) {
-            err = usb_start();
+            err = storage_start_usb();
         } else if (tud_mounted()) {
             tud_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));

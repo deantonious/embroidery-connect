@@ -37,4 +37,27 @@ config EC_WIFI_MAX_TX_QDBM
     help
         A lower cap keeps current peaks down on weak USB ports of embroidery machines.
 
+config EC_DISPLAY_ROTATE_180
+    bool "Turn the screen upside down"
+    depends on BOARD_T_DONGLE_S3
+    default n
+    help
+        For USB ports where the dongle sits the other way up.
+
+config EC_DISPLAY_SLIDE_S
+    int "Seconds per slide"
+    depends on BOARD_T_DONGLE_S3
+    default 5
+    range 2 60
+    help
+        How long each screen of the slideshow stays.
+
+config EC_DISPLAY_DIM_AFTER_S
+    int "Dim the screen after this many idle seconds (0 = never)"
+    depends on BOARD_T_DONGLE_S3
+    default 300
+    range 0 3600
+    help
+        The backlight drops to 10 %. BOOT, a transfer or a state change wakes it.
+
 endmenu

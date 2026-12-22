@@ -1,3 +1,5 @@
 CONFIG_BOARD_T_DONGLE_S3=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_16mb.csv"
+# The boot scan renders design previews on the main task.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

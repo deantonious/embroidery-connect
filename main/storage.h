@@ -6,10 +6,13 @@
 #define STORAGE_MOUNT "/store"
 
 // Picks the TF card when the board has one and a card is inserted, else the internal FAT
-// partition, and exposes it to the USB host as a flash drive. A volume that cannot be mounted
+// partition, for use as a USB flash drive. A volume that cannot be mounted
 // is never formatted on its own once it has been set up: storage_ok() turns false instead and
-// the rest of the stick keeps running.
+// the rest of the stick keeps running. The host sees nothing until storage_start_usb().
 esp_err_t storage_init(void);
+// Exposes the drive to the USB host. Does nothing, successfully, when the volume is not ok or USB
+// already runs.
+esp_err_t storage_start_usb(void);
 const char *storage_backend_name(void);
 bool storage_ok(void);
 // FAT type found by the last successful volume check. A FAT12 internal drive is flagged because some
