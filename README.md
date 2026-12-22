@@ -282,7 +282,7 @@ These pictures are rendered from the firmware's drawing code with made-up data, 
 
 ### Rotating the screen
 
-To suit the way the device sits in your USB port, open its web page, press the rotate button next to the name on the Address card, and pick one of four ways. The screen turns right away, and the device remembers the choice across restarts and Forget Wi-Fi.
+To suit the way the device sits in your USB port, open its web page, press **Rotate screen** at the bottom, and pick one of four ways. The screen turns right away, and the device remembers the choice across restarts and Forget Wi-Fi.
 
 | Choice | Rotation | USB plug |
 | --- | --- | --- |
