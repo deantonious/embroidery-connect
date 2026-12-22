@@ -15,5 +15,11 @@ void usb_msc_init(wl_handle_t wl, sdmmc_card_t *card);
 /* Held around a local mount, so it cannot happen in the middle of a host write. */
 void usb_msc_lock(void);
 void usb_msc_unlock(void);
+/*
+ * Waits until the host has stopped writing. Taking the drive in the middle of a copy would leave
+ * the host's half-finished changes on it, and its cached view of the drive wrong. False if the
+ * host is still at it after a while.
+ */
+bool usb_msc_wait_quiet(void);
 /* A flush outside the USB callbacks failed: the host's current command has to fail too. */
 void usb_msc_report_lost_write(void);

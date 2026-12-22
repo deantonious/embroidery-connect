@@ -45,6 +45,9 @@ void storage_end_local(bool changed);
  * @return ESP_OK, or the first write failure not reported yet.
  */
 esp_err_t storage_flush(void);
+// Sectors as they are on the drive; only in builds with EC_DEV_DOWNLOAD_ROUTE.
+esp_err_t storage_read_raw(uint32_t lba, void *buf, uint32_t count);
+void storage_test_card(int width, int freq_khz, uint32_t lba, char *out, size_t size);
 
 // True while the drive is away from the USB host, including the idle window and the replug.
 bool storage_is_local(void);

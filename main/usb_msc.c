@@ -2,10 +2,13 @@
 
 #include <stdbool.h>
 #include <string.h>
+#include <sys/param.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 #include "class/msc/msc_device.h"
@@ -19,6 +22,8 @@ static const char *TAG = "usb_msc";
 #define SCSI_SYNC_CACHE_16 0x91
 #define CSW_LEN            13
 #define CSW_STATUS         12
+#define QUIET_US           (700 * 1000)
+#define QUIET_WAIT_US      (10 * 1000 * 1000)
 
 typedef struct {
     uint8_t key, asc;
@@ -45,6 +50,8 @@ static sdmmc_card_t *s_card;
 static sense_t s_sense;
 static bool s_unflushed;
 static volatile bool s_lost;
+/* esp_timer time in ms, 32 bits so that it is read in one piece; 0 = nothing written yet. */
+static volatile uint32_t s_last_write_ms;
 
 void usb_msc_init(wl_handle_t wl, sdmmc_card_t *card)
 {
@@ -68,6 +75,23 @@ void usb_msc_unlock(void)
     if (s_lock) {
         xSemaphoreGive(s_lock);
     }
+}
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+bool usb_msc_wait_quiet(void)
+{
+    int64_t give_up = esp_timer_get_time() + QUIET_WAIT_US;
+    while (s_last_write_ms != 0 && tud_mounted() && now_ms() - s_last_write_ms < QUIET_US / 1000) {
+        if (esp_timer_get_time() > give_up) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    return true;
 }
 
 void usb_msc_report_lost_write(void)
@@ -112,6 +136,7 @@ int32_t __wrap_tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, ui
         }
         s_unflushed = true;
         err = write_sectors(lba, buffer, bufsize, sector);
+        s_last_write_ms = MAX(now_ms(), 1);
     }
     usb_msc_unlock();
     if (err != ESP_OK) {
@@ -125,8 +150,14 @@ int32_t __wrap_tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, ui
 /* esp_tinyusb reports a failed read as 0, which TinyUSB takes as "ask again" for ever. */
 int32_t __wrap_tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize)
 {
+    bool ours = tinyusb_msc_storage_in_use_by_usb_host();
     int32_t n = __real_tud_msc_read10_cb(lun, lba, offset, buffer, bufsize);
-    return n == 0 && bufsize > 0 ? fail(lun, SENSE_READ_ERROR) : n;
+    if (n != 0 || bufsize == 0) {
+        return n;
+    }
+    /* It also fails while the drive is mounted here, which the host must not take for a bad disk. */
+    ours = ours && tinyusb_msc_storage_in_use_by_usb_host();
+    return fail(lun, ours ? SENSE_READ_ERROR : SENSE_NOT_PRESENT);
 }
 
 static bool flush(void)

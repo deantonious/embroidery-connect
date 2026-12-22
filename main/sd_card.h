@@ -11,7 +11,8 @@
 #include "card_fs.h"
 
 /*
- * Brings up the host and the card, retrying a card that answers but won't start.
+ * Brings up the host and the card, retrying a card that answers but won't start, and slows the bus
+ * down when no data comes through.
  * ESP_OK; ESP_ERR_NOT_FOUND when no card answers (quick); any other error when there is a card
  * that can't be used (gives up after about 10 s). The host is off again after a failure.
  */
@@ -25,4 +26,6 @@ card_fs_t sd_card_classify(sdmmc_card_t *card);
 esp_err_t sd_card_format(sdmmc_card_t *card);
 /* Waits for the card to finish, resets it and switches the host off. */
 void sd_card_shutdown(sdmmc_card_t *card);
+/* Development: reads one sector over the given bus (width 0: as it is) and reports every error as JSON. */
+void sd_card_test(sdmmc_card_t *card, int width, int freq_khz, uint32_t lba, char *out, size_t size);
 #endif

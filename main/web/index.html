@@ -1730,7 +1730,7 @@ function showCard(card) {
     ? "The card isn't responding"
     : "The card can't be used" + (card.size ? " (" + cardSize(card.size) + ")" : "");
   byId("cardText").textContent = silent
-    ? "Unplug the device and plug it in again."
+    ? "Unplug the device and plug it in again. If this comes back, try another card."
     : CARD_PROBLEMS[card.fs] || CARD_PROBLEMS["no file system"];
   const readError = card.fs === "read error";
   byId("cardAdvice").textContent = silent

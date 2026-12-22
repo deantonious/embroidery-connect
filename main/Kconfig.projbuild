@@ -31,12 +31,12 @@ config EC_SETUP_SSID
     default "Embroidery Connect Setup"
 
 config EC_DEV_DOWNLOAD_ROUTE
-    bool "Development: restart into USB download mode over HTTP"
+    bool "Development: flash without the button, over HTTP"
     default n
     help
-        Development only. Adds POST /api/dev/download, which restarts the device into the ROM's
-        USB download mode, and GET /api/dev/heap. Both need the access code. Leave it off in
-        builds other people use.
+        Development only. Adds POST /api/dev/download, which restarts the device once without
+        the USB drive so that esptool finds its port, GET /api/dev/heap and GET /api/dev/raw.
+        All need the access code. Leave it off in builds other people use.
 
 config EC_WIFI_MAX_TX_QDBM
     int "Wi-Fi max TX power (units of 0.25 dBm, 60 = 15 dBm)"

@@ -14,7 +14,9 @@
 #include "wear_levelling.h"
 #include "status_led.h"
 #include "flash_wrap.h"
+#include "drive_clean.h"
 #include "usb_msc.h"
+#include "dev_routes.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -36,6 +38,8 @@ static const char *TAG = "storage";
 
 #define IDLE_BEFORE_REPLUG_US (800 * 1000)
 #define PROBE_RETRIES         3
+#define CLEAN_BOOT_MS         3000
+#define CLEAN_REPLUG_MS       2000
 #define FORMAT_FLAG_NS        "storage"
 #define FORMAT_FLAG_KEY       "formatted"
 
@@ -303,6 +307,8 @@ static void handback_task(void *arg)
                 vTaskDelay(pdMS_TO_TICKS(300));
                 tud_disconnect();
                 vTaskDelay(pdMS_TO_TICKS(1000));
+                // The host may have marked the drive as in use and had no chance to take it back.
+                drive_clean(tinyusb_msc_storage_get_sector_count(), CLEAN_REPLUG_MS);
                 tud_connect();
                 vTaskDelay(pdMS_TO_TICKS(600));
             }
@@ -352,7 +358,7 @@ esp_err_t storage_init(void)
     }
     const esp_timer_create_args_t targs = {.callback = idle_timer_cb, .name = "usb_idle"};
     if (esp_timer_create(&targs, &s_idle_timer) != ESP_OK ||
-        xTaskCreate(handback_task, "usb_handback", 3072, NULL, 4, &s_handback_task) != pdPASS) {
+        xTaskCreate(handback_task, "usb_handback", 4096, NULL, 4, &s_handback_task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
 
@@ -388,8 +394,10 @@ esp_err_t storage_init(void)
 
 #if BOARD_HAS_SDMMC
     usb_msc_init(s_wl, s_is_sd ? &s_card : NULL);
+    drive_clean_init(s_wl, s_is_sd ? &s_card : NULL);
 #else
     usb_msc_init(s_wl, NULL);
+    drive_clean_init(s_wl, NULL);
 #endif
 
     if (!volume_usable()) {
@@ -404,6 +412,7 @@ esp_err_t storage_init(void)
         return ESP_OK;
     }
     s_ok = true;
+    drive_clean(tinyusb_msc_storage_get_sector_count(), CLEAN_BOOT_MS);
     ESP_LOGI(TAG, "%s drive: %lu sectors x %lu B", storage_backend_name(),
              (unsigned long)tinyusb_msc_storage_get_sector_count(),
              (unsigned long)tinyusb_msc_storage_get_sector_size());
@@ -412,6 +421,12 @@ esp_err_t storage_init(void)
 
 esp_err_t storage_start_usb(void)
 {
+#if CONFIG_EC_DEV_DOWNLOAD_ROUTE
+    if (dev_skip_usb_once()) {
+        ESP_LOGW(TAG, "development: USB drive left off this once");
+        return ESP_OK;
+    }
+#endif
     xSemaphoreTake(s_lock, portMAX_DELAY);
     esp_err_t err = !s_ok || s_usb_started ? ESP_OK : usb_start();
     xSemaphoreGive(s_lock);
@@ -437,6 +452,11 @@ esp_err_t storage_begin_local(bool will_change)
         return ESP_ERR_INVALID_STATE;
     }
     if (!s_mounted) {
+        if (s_usb_started && !usb_msc_wait_quiet()) {
+            ESP_LOGW(TAG, "the host keeps writing, not taking the drive");
+            xSemaphoreGive(s_lock);
+            return ESP_ERR_TIMEOUT;
+        }
         // The host may be mid-access: a failed check here is "busy", never grounds for a format.
         if (probe(PROBE_RETRIES) != FR_OK) {
             ESP_LOGW(TAG, "volume check failed, not mounting this time");
@@ -469,6 +489,28 @@ esp_err_t storage_flush(void)
 {
     return flash_wrap_flush();
 }
+
+#if CONFIG_EC_DEV_DOWNLOAD_ROUTE
+esp_err_t storage_read_raw(uint32_t lba, void *buf, uint32_t count)
+{
+#if BOARD_HAS_SDMMC
+    if (s_is_sd) {
+        return sdmmc_read_sectors(&s_card, buf, lba, count);
+    }
+#endif
+    return wl_read(s_wl, (size_t)lba * 512, buf, count * 512);
+}
+
+void storage_test_card(int width, int freq_khz, uint32_t lba, char *out, size_t size)
+{
+    snprintf(out, size, "{\"error\":\"no card\"}");
+#if BOARD_HAS_SDMMC
+    if (s_is_sd) {
+        sd_card_test(&s_card, width, freq_khz, lba, out, size);
+    }
+#endif
+}
+#endif
 
 void storage_end_local(bool changed)
 {

@@ -2,6 +2,7 @@
 
 #if BOARD_HAS_SDMMC
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -78,6 +79,98 @@ static esp_err_t init_once(sdmmc_card_t *card, int width, int freq_khz)
     return err;
 }
 
+/* Changes the bus of a running card: a restart of the card is what some of them do not survive. */
+static esp_err_t set_bus(sdmmc_card_t *card, int width, int freq_khz)
+{
+    int slot = card->host.slot;
+    /* A read that failed may have left the card sending. */
+    sdmmc_command_t halt = {.opcode = MMC_STOP_TRANSMISSION, .flags = SCF_CMD_AC | SCF_RSP_R1B, .timeout_ms = 200};
+    card->host.do_transaction(slot, &halt);
+
+    sdmmc_command_t app = {.opcode = MMC_APP_CMD, .arg = MMC_ARG_RCA(card->rca), .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 200};
+    sdmmc_command_t bus = {.opcode = SD_APP_SET_BUS_WIDTH, .arg = width == 4 ? SD_ARG_BUS_WIDTH_4 : SD_ARG_BUS_WIDTH_1,
+                           .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 200};
+    esp_err_t err = card->host.do_transaction(slot, &app);
+    err = err != ESP_OK ? err : app.error;
+    if (err == ESP_OK) {
+        err = card->host.do_transaction(slot, &bus);
+        err = err != ESP_OK ? err : bus.error;
+    }
+    if (err == ESP_OK) {
+        err = card->host.set_bus_width(slot, width);
+    }
+    if (err == ESP_OK) {
+        err = card->host.set_card_clk(slot, freq_khz);
+    }
+    if (err == ESP_OK) {
+        card->log_bus_width = width == 4 ? 2 : 0;
+        card->max_freq_khz = freq_khz;
+        card->host.get_real_freq(slot, &card->real_freq_khz);
+    }
+    return err;
+}
+
+/* One bad sector says nothing about the bus, so another one, well away from it, gets a say. */
+static esp_err_t try_reading(sdmmc_card_t *card, void *buf)
+{
+    esp_err_t err = sdmmc_read_sectors(card, buf, 0, 1);
+    return err == ESP_OK ? ESP_OK : sdmmc_read_sectors(card, buf, card->csd.capacity / 2, 1);
+}
+
+/* A card can start and still not deliver data at full speed, or over all four lines. */
+static esp_err_t settle_bus(sdmmc_card_t *card)
+{
+    static const struct {
+        int width, freq_khz;
+    } slower[] = {{4, 10000}, {4, 4000}, {1, SDMMC_FREQ_DEFAULT}, {1, 4000}, {1, SDMMC_FREQ_PROBING}};
+    uint8_t *buf = heap_caps_malloc(SECTOR, MALLOC_CAP_DMA);
+    if (!buf) {
+        return ESP_OK;
+    }
+    esp_err_t err = try_reading(card, buf);
+    for (size_t i = 0; err != ESP_OK && i < sizeof(slower) / sizeof(slower[0]); i++) {
+        ESP_LOGW(TAG, "no data (%s), trying %d-bit, %d kHz", esp_err_to_name(err), slower[i].width, slower[i].freq_khz);
+        err = set_bus(card, slower[i].width, slower[i].freq_khz);
+        if (err == ESP_OK) {
+            err = try_reading(card, buf);
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "no data at any speed (%s)", esp_err_to_name(err));
+    }
+    free(buf);
+    return err;
+}
+
+#if CONFIG_EC_DEV_DOWNLOAD_ROUTE
+void sd_card_test(sdmmc_card_t *card, int width, int freq_khz, uint32_t lba, char *out, size_t size)
+{
+    uint8_t *buf = heap_caps_calloc(1, SECTOR, MALLOC_CAP_DMA);
+    if (!buf) {
+        return;
+    }
+    esp_err_t bus = width ? set_bus(card, width, freq_khz) : ESP_OK;
+    sdmmc_command_t st = {.opcode = MMC_SEND_STATUS, .arg = MMC_ARG_RCA(card->rca), .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 200};
+    card->host.do_transaction(card->host.slot, &st);
+    uint32_t before = st.response[0];
+    esp_err_t err = sdmmc_read_sectors(card, buf, lba, 1);
+    sdmmc_command_t rd = {.opcode = MMC_READ_BLOCK_SINGLE, .arg = lba, .flags = SCF_CMD_ADTC | SCF_CMD_READ | SCF_RSP_R1,
+                          .blklen = SECTOR, .data = buf, .datalen = SECTOR, .buflen = SECTOR, .timeout_ms = 1000};
+    esp_err_t raw = card->host.do_transaction(card->host.slot, &rd);
+    st.error = 0;
+    card->host.do_transaction(card->host.slot, &st);
+    snprintf(out, size,
+             "{\"name\":\"%.7s\",\"mfg\":%d,\"oem\":%d,\"rev\":%d,\"date\":%d,\"sectors\":%d,\"width\":%d,\"khz\":%d,"
+             "\"bus\":\"%s\",\"read\":\"%s\",\"cmd17\":\"%s\",\"cmd17err\":\"%s\",\"r1\":\"%08lx\","
+             "\"statusBefore\":\"%08lx\",\"statusAfter\":\"%08lx\",\"data\":\"%02x%02x%02x%02x..%02x%02x\"}",
+             card->cid.name, card->cid.mfg_id, card->cid.oem_id, card->cid.revision, card->cid.date, card->csd.capacity,
+             1 << card->log_bus_width, card->real_freq_khz, esp_err_to_name(bus), esp_err_to_name(err), esp_err_to_name(raw),
+             esp_err_to_name(rd.error), (unsigned long)rd.response[0], (unsigned long)before, (unsigned long)st.response[0],
+             buf[0], buf[1], buf[2], buf[3], buf[510], buf[511]);
+    free(buf);
+}
+#endif
+
 esp_err_t sd_card_init(sdmmc_card_t *card)
 {
     static const struct {
@@ -104,7 +197,11 @@ esp_err_t sd_card_init(sdmmc_card_t *card)
         err = init_once(card, tries[i].width, tries[i].freq_khz);
         if (err == ESP_OK) {
             s_seen = SEEN_MAGIC;
-            return ESP_OK;
+            err = settle_bus(card);
+            if (err != ESP_OK) {
+                sd_card_shutdown(card);
+            }
+            return err == ESP_ERR_NOT_FOUND ? ESP_FAIL : err;
         }
         ESP_LOGW(TAG, "attempt %u (%d-bit, %d kHz): %s", (unsigned)i + 1, tries[i].width, tries[i].freq_khz,
                  esp_err_to_name(err));

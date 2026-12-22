@@ -1276,6 +1276,8 @@ esp_err_t http_api_start(void)
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.max_uri_handlers = 28;
     cfg.lru_purge_enable = true;
+    // With a weak signal a transfer can go quiet for longer than the default 5 s and still recover.
+    cfg.send_wait_timeout = 15;
     cfg.stack_size = 8192;
     cfg.open_fn = session_open;
 

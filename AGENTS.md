@@ -15,7 +15,8 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | `main/flash_coalesce.c`, `main/flash_wrap.c` | Collects 512-byte writes into 4096-byte flash pages; the core is plain C, the wrapper replaces `wl_read`, `wl_write` and `wl_erase_range` |
 | `main/usb_msc.c` | The USB drive's read, write and flush behaviour, replacing parts of esp_tinyusb and TinyUSB |
 | `main/sd_card.c`, `main/card_fs.c` | TF card start-up, shutdown and formatting; telling what is on a card that can't be read |
-| `main/dev_routes.c` | Development only (`EC_DEV_DOWNLOAD_ROUTE`, off by default): restart into download mode and heap figures over HTTP |
+| `main/fat_check.c`, `main/drive_clean.c` | Clears the "not closed cleanly" mark Windows leaves on a drive, but only after checking that the drive has no errors; the checker is plain C, the other file does the I/O and keeps a power-cut copy in NVS |
+| `main/dev_routes.c` | Development only (`EC_DEV_DOWNLOAD_ROUTE`, off by default): flashing without the button, heap, raw sectors, card and Wi-Fi tests over HTTP |
 | `main/http_api.c` | The HTTP server, access code, pairing window, CORS, every `/api/*` and `/files` route, and serving `index.html` |
 | `main/wifi_prov.c` | Wi-Fi station and setup access point, captive portal, `/setup`, `/api/scan`, `/api/wifi`, hostname and mDNS, NVS storage of credentials and hostname |
 | `main/status_led.c` | The single status LED (WS2812, APA102 or none) |
@@ -57,6 +58,8 @@ Flashing needs download mode, which only a person can do: hold BOOT while pluggi
 `main/CMakeLists.txt` passes `-Wl,--wrap=` for `wl_read`, `wl_write`, `wl_erase_range`, `tud_msc_read10_cb`, `tud_msc_write10_cb`, `tud_msc_scsi_cb` and `usbd_edpt_xfer`, so that calls made by FatFs, esp_tinyusb and TinyUSB reach our code. Don't edit `managed_components/`. After updating ESP-IDF or esp_tinyusb, check in the disassembly that the calls still go to `__wrap_*`, and that TinyUSB still sends the 13-byte status (CSW) through `usbd_edpt_xfer`.
 
 - **Order.** Writes reach flash in the order they were issued; the buffer holds one contiguous run within one page. Don't turn it into a cache that reorders, and never read, change and write back a whole page: a power cut would take the neighbouring sectors with it.
+- **Clean mark.** `drive_clean()` may only run while the drive is neither mounted here nor attached to a USB host. It never repairs anything: a drive with errors keeps its mark, so the computer still offers to fix it.
+- **Busy is not broken.** While the firmware has the drive mounted, USB reads and writes must answer "not present", never a medium error: Windows logs that as a bad block.
 - **Flush.** Nothing may stay only in RAM after an operation has ended. Call `storage_flush()` (or `flash_wrap_flush()` inside storage) after anything that writes, before unmounting and before reading back to verify, and pass its error on.
 - **USB writes are synchronous** and report failure to the host. Don't return partial counts from the write callback: this TinyUSB version then writes to the wrong sectors.
 - **Wear levelling.** ESP-IDF 5.4 `wl_write`/`wl_read` translate only the start address, so a call must not cross a 4096-byte page boundary unless it is aligned to it.
