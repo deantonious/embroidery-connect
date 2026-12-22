@@ -82,10 +82,10 @@ uint16_t gfx_mix(uint16_t under, uint16_t over, uint8_t alpha)
 static void blend(gfx_t *g, int x, int y, uint16_t c, unsigned alpha)
 {
     int row = y - g->y0;
-    if (x < 0 || x >= GFX_W || row < 0 || row >= g->h || alpha == 0) {
+    if (x < 0 || x >= g->w || row < 0 || row >= g->h || alpha == 0) {
         return;
     }
-    uint16_t *px = &g->px[row * GFX_W + x];
+    uint16_t *px = &g->px[row * g->w + x];
     *px = alpha >= 255 ? c : gfx_mix(*px, c, alpha);
 }
 
@@ -223,12 +223,14 @@ int gfx_text_wrap(gfx_t *g, int x, int y, const gfx_font_t *f, uint16_t c, const
                 if (next_char(&after) == ' ') {
                     next = after;
                 } else {
+                    /* Centred text on a narrow screen would rather have a short line than a split word. */
+                    int least = align == GFX_CENTER && max_w <= GFX_SHORT ? 0 : max_w;
                     int used = 0;
                     for (const char *scan = utf8; scan < end;) {
                         uint32_t cp = next_char(&scan);
                         used += advance_of(f, cp);
                         /* A break very early in the line would waste most of it. */
-                        if (breaks_after(cp) && used * 3 >= max_w) {
+                        if ((breaks_after(cp) || (least == 0 && cp == '/')) && used * 3 >= least) {
                             next = scan;
                             width = used;
                         }
@@ -278,7 +280,7 @@ static void rounded(gfx_t *g, int x, int y, int w, int h, int radius, uint16_t c
     int first = g->y0 > y ? g->y0 - y : 0;
     int last = g->y0 + g->h - y < h ? g->y0 + g->h - y : h;
     int from = x < 0 ? -x : 0;
-    int to = GFX_W - x < w ? GFX_W - x : w;
+    int to = g->w - x < w ? g->w - x : w;
     for (int row = first; row < last; row++) {
         bool curved = row < radius || row >= h - radius;
         for (int col = from; col < to; col++) {

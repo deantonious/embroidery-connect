@@ -2,15 +2,18 @@
 
 #include <stdint.h>
 
-#define GFX_W 160
-#define GFX_H 80
-#define GFX_STRIP_H 16
+/* The screen's two sides: landscape is LONG wide, portrait SHORT wide. */
+#define GFX_LONG 160
+#define GFX_SHORT 80
+/* A strip is 160x16 in landscape and 80x32 in portrait: the same buffer either way. */
+#define GFX_STRIP_PIXELS (GFX_LONG * 16)
 #define GFX_RGB(r, g, b) ((uint16_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
 
-/* One strip of the screen, rows y0..y0+h-1 and GFX_W wide. All drawing is shifted right by ox and
-   then clips to the strip, so a whole screen, or two sliding past each other, needs no framebuffer. */
+/* One strip of the screen, rows y0..y0+h-1 and w pixels wide. All drawing is shifted right by ox
+   and then clips to the strip, so a whole screen, or two sliding past each other, needs no framebuffer. */
 typedef struct {
     uint16_t *px;
+    int w; /* of the screen: GFX_LONG or GFX_SHORT */
     int y0;
     int h;
     int ox;

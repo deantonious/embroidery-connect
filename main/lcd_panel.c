@@ -64,6 +64,18 @@ static const lcd_cmd_t INIT_SEQUENCE[] = {
 
 static esp_lcd_panel_io_handle_t s_io;
 static SemaphoreHandle_t s_done;
+static bool s_portrait;
+
+// The panel is natively portrait, so both landscapes exchange rows and columns (MV).
+static const struct {
+    int rotation;
+    uint8_t madctl;
+} ORIENTATIONS[] = {
+    {0, MADCTL_MV | MADCTL_MY},
+    {90, 0},
+    {180, MADCTL_MV | MADCTL_MX},
+    {270, MADCTL_MX | MADCTL_MY},
+};
 
 static bool on_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *data, void *ctx)
 {
@@ -80,12 +92,16 @@ static esp_err_t set_window(uint8_t cmd, int first, int last)
 
 esp_err_t lcd_panel_draw_strip(int y0, int h, uint16_t *px)
 {
-    for (int i = 0; i < GFX_W * h; i++) {
+    const int w = s_portrait ? GFX_SHORT : GFX_LONG;
+    // The visible area sits in the middle of the controller's 132x162 RAM, so mirroring keeps the gaps.
+    const int gap_x = s_portrait ? BOARD_LCD_GAP_Y : BOARD_LCD_GAP_X;
+    const int gap_y = s_portrait ? BOARD_LCD_GAP_X : BOARD_LCD_GAP_Y;
+    for (int i = 0; i < w * h; i++) {
         px[i] = __builtin_bswap16(px[i]);
     }
-    ESP_RETURN_ON_ERROR(set_window(CMD_CASET, BOARD_LCD_GAP_X, BOARD_LCD_GAP_X + GFX_W - 1), TAG, "caset");
-    ESP_RETURN_ON_ERROR(set_window(CMD_RASET, BOARD_LCD_GAP_Y + y0, BOARD_LCD_GAP_Y + y0 + h - 1), TAG, "raset");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_color(s_io, CMD_RAMWR, px, GFX_W * h * sizeof(*px)), TAG, "ramwr");
+    ESP_RETURN_ON_ERROR(set_window(CMD_CASET, gap_x, gap_x + w - 1), TAG, "caset");
+    ESP_RETURN_ON_ERROR(set_window(CMD_RASET, gap_y + y0, gap_y + y0 + h - 1), TAG, "raset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_color(s_io, CMD_RAMWR, px, w * h * sizeof(*px)), TAG, "ramwr");
     return xSemaphoreTake(s_done, DMA_WAIT) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
@@ -117,17 +133,31 @@ static esp_err_t backlight_init(void)
     return ledc_channel_config(&channel);
 }
 
+esp_err_t lcd_panel_set_rotation(int rotation)
+{
+    for (size_t i = 0; i < sizeof(ORIENTATIONS) / sizeof(ORIENTATIONS[0]); i++) {
+        if (ORIENTATIONS[i].rotation == rotation) {
+            const uint8_t madctl = ORIENTATIONS[i].madctl | MADCTL_BGR;
+            ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_io, CMD_MADCTL, &madctl, 1), TAG, "orientation");
+            s_portrait = rotation == 90 || rotation == 270;
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_INVALID_ARG;
+}
+
 static esp_err_t clear_screen(void)
 {
-    const size_t bytes = GFX_W * GFX_STRIP_H * sizeof(uint16_t);
+    const size_t bytes = GFX_STRIP_PIXELS * sizeof(uint16_t);
     uint16_t *black = heap_caps_malloc(bytes, MALLOC_CAP_DMA);
     if (!black) {
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = ESP_OK;
-    for (int y = 0; y < GFX_H && err == ESP_OK; y += GFX_STRIP_H) {
+    const int strip_h = GFX_STRIP_PIXELS / GFX_LONG;
+    for (int y = 0; y < GFX_SHORT && err == ESP_OK; y += strip_h) {
         memset(black, 0, bytes);
-        err = lcd_panel_draw_strip(y, GFX_STRIP_H, black);
+        err = lcd_panel_draw_strip(y, strip_h, black);
     }
     free(black);
     return err;
@@ -150,7 +180,7 @@ esp_err_t lcd_panel_init(void)
         .sclk_io_num = BOARD_LCD_CLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = GFX_W * GFX_STRIP_H * sizeof(uint16_t),
+        .max_transfer_sz = GFX_STRIP_PIXELS * sizeof(uint16_t),
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "spi bus");
     const esp_lcd_panel_io_spi_config_t io = {
@@ -176,12 +206,8 @@ esp_err_t lcd_panel_init(void)
         const lcd_cmd_t *c = &INIT_SEQUENCE[i];
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_io, c->cmd, c->len ? c->data : NULL, c->len), TAG, "init");
     }
-#if CONFIG_EC_DISPLAY_ROTATE_180
-    const uint8_t madctl = MADCTL_MV | MADCTL_MX | MADCTL_BGR;
-#else
-    const uint8_t madctl = MADCTL_MV | MADCTL_MY | MADCTL_BGR;
-#endif
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_io, CMD_MADCTL, &madctl, 1), TAG, "orientation");
+    // Every orientation shows the same part of the panel's RAM, so clearing in one covers all.
+    ESP_RETURN_ON_ERROR(lcd_panel_set_rotation(0), TAG, "orientation");
     return clear_screen();
 }
 

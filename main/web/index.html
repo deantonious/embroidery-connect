@@ -288,6 +288,65 @@ dialog p {
   gap: 8px;
 }
 
+/* The "Rotate screen" dialog: four radio buttons drawn as pictures. */
+.rotation-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rotation-choices label {
+  position: relative;
+  display: flex;
+  cursor: pointer;
+}
+
+.rotation-choices input {
+  position: absolute;
+  opacity: 0;
+}
+
+.rotation-choices label > span {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: center;
+}
+
+.rotation-choices label:hover > span {
+  background: var(--surface-soft);
+}
+
+.rotation-choices input:checked + span {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--selected);
+}
+
+.rotation-choices input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.rotation-choices svg {
+  width: 72px;
+  height: 72px;
+}
+
+.rotation-choices b {
+  font-size: 13px;
+}
+
+.rotation-choices small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 /* "28.1 GB free" on the left, "of 28.9 GB" on the right; wraps on phones. */
 .stat .bar-labels {
   display: flex;
@@ -1140,7 +1199,8 @@ footer .spacer {
   <div class="stat"><small>Storage</small><b id="storageType">–</b><small id="storageInfo"></small></div>
   <div class="stat"><small>Address</small><b id="address">–</b>
     <div class="hostname-line"><small id="hostname"></small>
-      <button class="icon-button" id="renameButton" title="Rename device" aria-label="Rename device"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></button></div></div>
+      <button class="icon-button" id="renameButton" title="Rename device" aria-label="Rename device"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg></button>
+      <button class="icon-button hidden" id="rotateButton" title="Rotate screen" aria-label="Rotate screen"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="14" height="10" rx="2"/><path d="M12 3a9 9 0 0 1 9 9"/><path d="m18 10 3 3 2.5-3.5"/></svg></button></div></div>
   <div class="stat"><small>Uptime</small><b id="uptime">–</b><small id="lastStart"></small></div>
 </div>
 
@@ -1155,6 +1215,16 @@ footer .spacer {
       <button id="renameSave">Save</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="rotateDialog" aria-labelledby="rotateTitle">
+  <h2 id="rotateTitle">Rotate screen</h2>
+  <p class="muted">Pick the way the device sits in your USB port. Its screen turns right away.</p>
+  <div class="rotation-choices" id="rotationChoices" role="radiogroup" aria-labelledby="rotateTitle"></div>
+  <div class="dialog-message muted" id="rotateMessage" role="status"></div>
+  <div class="dialog-buttons">
+    <button type="button" id="rotateClose">Done</button>
+  </div>
 </dialog>
 
 <div class="main">
@@ -1598,10 +1668,20 @@ function showCode(visible) {
 
 let currentHostname = "";
 
+// The screen's rotation as the device last reported it.
+let rotation = 0;
+let rotationChanges = 0;
+let rotating = false;
+
 /** Fills in the header pill and the stat cards. */
 async function loadStatus() {
   try {
+    const changesBefore = rotationChanges;
     const s = await (await fetch("/api/status")).json();
+    // Only devices with a screen report a rotation.
+    byId("rotateButton").classList.toggle("hidden", s.rotation === undefined);
+    // An answer that was on its way while the screen was being turned is out of date.
+    if (s.rotation !== undefined && changesBefore === rotationChanges && !rotating) markRotation((rotation = s.rotation));
     const storageBroken = s.storageOk === false;
     byId("statusDot").className = "status-dot " + (storageBroken ? "error" : s.usbHost ? "good" : "warning");
     byId("statusText").textContent =
@@ -2042,6 +2122,86 @@ byId("renameForm").onsubmit = async (event) => {
     byId("renameSave").disabled = false;
   }
 };
+
+// =====================================================================
+// Rotating the screen
+// =====================================================================
+
+// Degrees clockwise from the normal way, the name, and where the plug then is.
+const ROTATIONS = [
+  [0, "Horizontal", "USB plug on the right"],
+  [90, "Vertical", "USB plug on top"],
+  [180, "Horizontal, flipped", "USB plug on the left"],
+  [270, "Vertical, flipped", "USB plug at the bottom"]
+];
+
+/** The device with its plug where the choice puts it, and the screen upright. */
+function rotationPicture(degrees) {
+  const upright = degrees % 180 !== 0;
+  // Drawn lying down with the plug on the right, then turned; the screen content is drawn upright.
+  const content = upright
+    ? '<path d="M31 23h10" stroke="#2dd4bf"/><path d="M30 30h12M30 36h12M32 45h8" stroke="#f5f5f4"/>'
+    : '<path d="M22 31h13" stroke="#2dd4bf"/><path d="M22 37h27M22 42h18" stroke="#f5f5f4"/>';
+  const screen = upright ? 'x="25" y="17" width="22" height="38"' : 'x="17" y="25" width="38" height="22"';
+  return '<svg aria-hidden="true" viewBox="0 0 72 72" fill="none" stroke-linecap="round" stroke-width="2.5">' +
+    '<g transform="rotate(' + (360 - degrees) % 360 + ' 36 36)" stroke="currentColor" stroke-width="2">' +
+    '<rect x="13" y="19" width="46" height="34" rx="9"/><path d="M59 27h11v18H59M64 32h2M64 40h2"/></g>' +
+    '<rect ' + screen + ' rx="3" fill="#0f0f0e"/>' + content + "</svg>";
+}
+
+const rotateDialog = byId("rotateDialog");
+let wantedRotation = 0;
+
+byId("rotationChoices").innerHTML = ROTATIONS.map(([degrees, name, plug]) =>
+  '<label><input type="radio" name="rotation" value="' + degrees + '"><span>' + rotationPicture(degrees) +
+  "<b>" + name + "</b><small>" + plug + "</small></span></label>").join("");
+
+function markRotation(degrees) {
+  if (rotating) return;
+  const radio = document.querySelector('input[name="rotation"][value="' + degrees + '"]');
+  if (radio) radio.checked = true;
+}
+
+function showRotateMessage(text, kind) {
+  const message = byId("rotateMessage");
+  message.className = "dialog-message " + kind;
+  message.textContent = text;
+}
+
+/** Sends the latest choice; choices made while one is on its way are sent after it. */
+async function rotateScreen(degrees) {
+  wantedRotation = degrees;
+  if (rotating) return;
+  rotating = true;
+  let problem = "";
+  while (!problem && wantedRotation !== rotation) {
+    const next = wantedRotation;
+    showRotateMessage("Rotating…", "muted");
+    try {
+      const response = await api("/api/display?rotation=" + next, { method: "POST" });
+      if (response.ok) {
+        rotation = next;
+        rotationChanges++;
+      } else {
+        problem = await errorText(response);
+      }
+    } catch (error) {
+      problem = "No connection to the device.";
+    }
+  }
+  rotating = false;
+  markRotation(rotation);
+  showRotateMessage(problem, problem ? "text-error" : "muted");
+}
+
+byId("rotationChoices").onchange = (event) => rotateScreen(Number(event.target.value));
+byId("rotateButton").onclick = () => {
+  markRotation(rotation);
+  if (!rotating) showRotateMessage("", "muted");
+  rotateDialog.showModal();
+  document.querySelector('input[name="rotation"]:checked')?.focus();
+};
+byId("rotateClose").onclick = () => rotateDialog.close();
 
 // Keyboard: Ctrl+A (Cmd+A on a Mac) checks every design, Escape clears.
 // Text boxes keep their normal Ctrl+A.

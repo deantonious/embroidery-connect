@@ -958,6 +958,41 @@ static esp_err_t hostname_handler(httpd_req_t *req)
     return send_json(req, "200 OK", body);
 }
 
+// POST /api/display?rotation=<0|90|180|270>: turns the screen.
+static esp_err_t display_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    if (!display_present()) {
+        return reject_and_close(req, "404 Not Found", "this device has no screen");
+    }
+    static const struct {
+        const char *text;
+        int degrees;
+    } rotations[] = {{"0", 0}, {"90", 90}, {"180", 180}, {"270", 270}};
+    char query[QUERY_BUF], value[8] = "";
+    int degrees = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "rotation", value, sizeof(value)) == ESP_OK) {
+        for (size_t i = 0; i < sizeof(rotations) / sizeof(rotations[0]); i++) {
+            if (strcmp(value, rotations[i].text) == 0) {
+                degrees = rotations[i].degrees;
+            }
+        }
+    }
+    if (degrees < 0) {
+        return send_error(req, "400 Bad Request", "rotation must be 0, 90, 180 or 270");
+    }
+    drain_body(req, 0);
+    if (display_set_rotation(degrees) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "could not save the rotation");
+    }
+    char body[32];
+    snprintf(body, sizeof(body), "{\"rotation\":%d}", degrees);
+    return send_json(req, "200 OK", body);
+}
+
 static bool confirmed(httpd_req_t *req)
 {
     char query[QUERY_BUF], val[8];
@@ -1052,6 +1087,9 @@ static esp_err_t status_handler(httpd_req_t *req)
     if ((net == NET_SETUP_AP || pairing) && n > 0 && (size_t)n < sizeof(body)) {
         n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"code\":\"%s\"", s_code);
     }
+    if (display_present() && n > 0 && (size_t)n < sizeof(body)) {
+        n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"rotation\":%d", display_rotation());
+    }
     const char *wifi_error = wifi_prov_last_error();
     if (wifi_error && n > 0 && (size_t)n < sizeof(body)) {
         n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"wifiError\":\"%s\"", wifi_error);
@@ -1118,6 +1156,7 @@ esp_err_t http_api_start(void)
         {.uri = "/api/format",      .method = HTTP_POST,   .handler = format_handler},
         {.uri = "/api/forget-wifi", .method = HTTP_POST,   .handler = forget_wifi_handler},
         {.uri = "/api/hostname",    .method = HTTP_POST,   .handler = hostname_handler},
+        {.uri = "/api/display",     .method = HTTP_POST,   .handler = display_handler},
         {.uri = "/api/*",           .method = HTTP_OPTIONS, .handler = preflight_handler},
         {.uri = "/files",           .method = HTTP_OPTIONS, .handler = preflight_handler},
     };

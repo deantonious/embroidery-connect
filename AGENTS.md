@@ -15,8 +15,8 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | `main/http_api.c` | The HTTP server, access code, pairing window, CORS, every `/api/*` and `/files` route, and serving `index.html` |
 | `main/wifi_prov.c` | Wi-Fi station and setup access point, captive portal, `/setup`, `/api/scan`, `/api/wifi`, hostname and mDNS, NVS storage of credentials and hostname |
 | `main/status_led.c` | The single status LED (WS2812, APA102 or none) |
-| `main/display.c` | The screen task (T-Dongle-S3): what is shown when, the slideshow, dimming |
-| `main/screens.c` | Draws each screen from a plain model |
+| `main/display.c` | The screen task (T-Dongle-S3): what is shown when, the slideshow, dimming, the saved rotation |
+| `main/screens.c` | Draws each screen from a plain model, in a landscape (160x80) and a portrait (80x160) layout |
 | `main/gfx.c`, `main/font_nunito.c`, `main/icons.c` | Drawing into a strip buffer; the generated Nunito font and icons (don't edit by hand) |
 | `main/lcd_panel.c` | ST7735 setup, pixel transfer and backlight |
 | `main/catalog.c` | The list of designs and their cached previews in the `thumbs` partition |

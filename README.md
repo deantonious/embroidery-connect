@@ -272,7 +272,24 @@ LilyGO T-Dongle-S3 only: its 160x80 LCD shows what the device is doing. When sev
 | <img src="docs/screen/setup.png" width="240" alt="Screen showing the setup Wi-Fi QR code, the network name and the access code"><br>Wi-Fi setup | <img src="docs/screen/receiving.png" width="240" alt="Screen showing a file arriving with a progress bar at 63 percent"><br>Receiving | <img src="docs/screen/saved.png" width="240" alt="Screen showing a check mark and Saved"><br>Saved |
 | <img src="docs/screen/pairing.png" width="240" alt="Screen showing the access code during the pairing window with the seconds left"><br>Pairing |  |  |
 
+The same screens have their own layout for a device that sits vertically:
+
+| | | | |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screen/access-vertical.png" width="134" alt="Vertical screen with the access code in two rows of four tiles above the name and IP address"><br>Access code | <img src="docs/screen/storage-vertical.png" width="134" alt="Vertical screen with the storage ring above the free space"><br>Storage | <img src="docs/screen/design-vertical.png" width="134" alt="Vertical screen with a flower design preview above its name, size, stitch count and colors"><br>Design | <img src="docs/screen/setup-vertical.png" width="134" alt="Vertical screen with the setup Wi-Fi QR code above the network name and access code"><br>Wi-Fi setup |
+
 These pictures are rendered from the firmware's drawing code with made-up data, not photos of a device.
+
+### Rotating the screen
+
+To suit the way the device sits in your USB port, open its web page, press the rotate button next to the name on the Address card, and pick one of four ways. The screen turns right away, and the device remembers the choice across restarts and Forget Wi-Fi.
+
+| Choice | Rotation | USB plug |
+| --- | --- | --- |
+| Horizontal (default) | 0 | right |
+| Vertical | 90 | top |
+| Horizontal, flipped | 180 | left |
+| Vertical, flipped | 270 | bottom |
 
 When it shows what:
 
@@ -307,7 +324,7 @@ Under **Embroidery Connect** in `idf.py menuconfig`:
 
 | Option | Default | Does |
 | --- | --- | --- |
-| `EC_DISPLAY_ROTATE_180` | off | Turns the screen upside down, for USB ports where the device sits the other way up |
+| `EC_DISPLAY_ROTATION_CHOICE` | 0 | Screen rotation (0, 90, 180 or 270 degrees clockwise) until one is picked on the web page |
 | `EC_DISPLAY_SLIDE_S` | 5 | Seconds per slide (2 to 60) |
 | `EC_DISPLAY_DIM_AFTER_S` | 300 | Idle seconds before the screen dims to 10 % (0 = never) |
 
@@ -336,8 +353,9 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401 |
 | `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401 |
 | `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401 |
+| `POST /api/display?rotation=` | yes | Rotate the screen: `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 404 (no screen), 500 |
 
-`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join.
+`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
 
 ## Sending a design
 

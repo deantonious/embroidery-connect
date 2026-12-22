@@ -37,12 +37,31 @@ config EC_WIFI_MAX_TX_QDBM
     help
         A lower cap keeps current peaks down on weak USB ports of embroidery machines.
 
-config EC_DISPLAY_ROTATE_180
-    bool "Turn the screen upside down"
+choice EC_DISPLAY_ROTATION_CHOICE
+    prompt "Screen rotation"
     depends on BOARD_T_DONGLE_S3
-    default n
+    default EC_DISPLAY_ROTATE_0
     help
-        For USB ports where the dongle sits the other way up.
+        Clockwise, for the way the dongle sits in the USB port. This is only the default:
+        the web page can change it, and the device remembers that.
+
+config EC_DISPLAY_ROTATE_0
+    bool "0 (horizontal)"
+config EC_DISPLAY_ROTATE_90
+    bool "90 (vertical)"
+config EC_DISPLAY_ROTATE_180
+    bool "180 (horizontal, flipped)"
+config EC_DISPLAY_ROTATE_270
+    bool "270 (vertical, flipped)"
+endchoice
+
+config EC_DISPLAY_ROTATION
+    int
+    depends on BOARD_T_DONGLE_S3
+    default 90 if EC_DISPLAY_ROTATE_90
+    default 180 if EC_DISPLAY_ROTATE_180
+    default 270 if EC_DISPLAY_ROTATE_270
+    default 0
 
 config EC_DISPLAY_SLIDE_S
     int "Seconds per slide"

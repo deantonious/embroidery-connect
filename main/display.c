@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "nvs.h"
 #include "qrcode.h"
 
 #include "catalog.h"
@@ -45,6 +46,8 @@ static const char *TAG = "display";
 #define DESIGN_SLIDES   3
 #define TRANSITION_US   280000
 #define QR_VERSION      4
+#define NVS_NS          "display"
+#define ROTATION_KEY    "rotation"
 
 _Static_assert(17 + 4 * QR_VERSION == SCREEN_QR_MAX, "QR buffer size");
 
@@ -77,9 +80,12 @@ static transfer_t s_transfer;
 static atomic_bool s_ready;
 static atomic_bool s_woken;
 static atomic_int s_hold;
+static atomic_int s_rotation = CONFIG_EC_DISPLAY_ROTATION;
 
 static screen_model_t s_model, s_drawn;
 static uint16_t *s_strip;
+static bool s_portrait;     // as the panel is set now
+static uint8_t s_backlight; // percent
 
 static struct {
     int step;
@@ -106,6 +112,55 @@ void display_set_hold(display_hold_t hold)
 void display_wake(void)
 {
     atomic_store(&s_woken, true);
+}
+
+static bool rotation_is_valid(int degrees)
+{
+    return degrees == 0 || degrees == 90 || degrees == 180 || degrees == 270;
+}
+
+static void load_rotation(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint16_t degrees;
+    if (nvs_get_u16(h, ROTATION_KEY, &degrees) == ESP_OK && rotation_is_valid(degrees)) {
+        atomic_store(&s_rotation, degrees);
+    }
+    nvs_close(h);
+}
+
+bool display_present(void)
+{
+    return true;
+}
+
+int display_rotation(void)
+{
+    return atomic_load(&s_rotation);
+}
+
+esp_err_t display_set_rotation(int degrees)
+{
+    if (!rotation_is_valid(degrees)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_u16(h, ROTATION_KEY, degrees);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) {
+        atomic_store(&s_rotation, degrees);
+    }
+    return err;
 }
 
 void display_transfer_begin(const char *path, size_t total)
@@ -361,18 +416,26 @@ static void model_slideshow(screen_model_t *m, int64_t now, transfer_t *transfer
     }
 }
 
-// old_model slides out to the left while new_model, ox - GFX_W behind it, slides in; NULL: only new_model.
+static int screen_width(void)
+{
+    return s_portrait ? GFX_SHORT : GFX_LONG;
+}
+
+// old_model slides out to the left while new_model, a screen width behind it, slides in; NULL: only new_model.
 static bool draw_frame(const screen_model_t *old_model, const screen_model_t *new_model, int ox)
 {
-    for (int y = 0; y < GFX_H; y += GFX_STRIP_H) {
-        gfx_t g = {.px = s_strip, .y0 = y, .h = GFX_STRIP_H, .ox = ox};
+    const int w = screen_width();
+    const int height = s_portrait ? GFX_LONG : GFX_SHORT;
+    const int strip_h = GFX_STRIP_PIXELS / w;
+    for (int y = 0; y < height; y += strip_h) {
+        gfx_t g = {.px = s_strip, .w = w, .y0 = y, .h = strip_h, .ox = ox};
         if (old_model != NULL) {
-            g.ox = ox - GFX_W;
+            g.ox = ox - w;
             screens_draw(old_model, &g);
             g.ox = ox;
         }
         screens_draw(new_model, &g);
-        esp_err_t err = lcd_panel_draw_strip(y, GFX_STRIP_H, s_strip);
+        esp_err_t err = lcd_panel_draw_strip(y, strip_h, s_strip);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "draw: %s", esp_err_to_name(err));
             return false;
@@ -392,7 +455,7 @@ static void slide_to_next_page(void)
             break;
         }
         // Ease out.
-        if (!draw_frame(&s_drawn, &s_model, (int)lroundf(GFX_W * left * left * left))) {
+        if (!draw_frame(&s_drawn, &s_model, (int)lroundf(screen_width() * left * left * left))) {
             return;
         }
     }
@@ -404,7 +467,6 @@ static void update_backlight(int64_t now, bool slideshow)
     static int64_t active_us;
     static int last_kind = -1;
     static bool last_host;
-    static uint8_t level;
 
     int kind = slideshow ? SCREEN_ACCESS : (int)s_model.id;
     bool host = atomic_load(&s_ready) && storage_usb_host_connected();
@@ -417,9 +479,9 @@ static void update_backlight(int64_t now, bool slideshow)
     bool keep_lit = s_model.id == SCREEN_SETUP || s_model.id == SCREEN_PAIRING;
     bool dim = DIM_AFTER_US > 0 && !keep_lit && now - active_us >= DIM_AFTER_US;
     uint8_t want = dim ? DIM_PERCENT : 100;
-    if (want != level) {
-        level = want;
-        lcd_panel_backlight(level);
+    if (want != s_backlight) {
+        s_backlight = want;
+        lcd_panel_backlight(want);
     }
 }
 
@@ -442,10 +504,27 @@ static void continue_scan(int64_t now, bool idle)
     chunk_us = esp_timer_get_time();
 }
 
+// True after turning the panel: it is dark then and everything has to be drawn again.
+static bool apply_rotation(int degrees)
+{
+    // Dark until the new frame is there; the old one would show sheared.
+    s_backlight = 0;
+    lcd_panel_backlight(0);
+    esp_err_t err = lcd_panel_set_rotation(degrees);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "rotation: %s", esp_err_to_name(err));
+        return false;
+    }
+    s_portrait = degrees == 90 || degrees == 270;
+    display_wake();
+    return true;
+}
+
 static void display_task(void *arg)
 {
     uint32_t drawn_generation = 0;
     bool drawn = false;
+    int rotation = 0; // as lcd_panel_init left it
     int drawn_page = 0; // slideshow step + 1; 0 = not the slideshow
     TickType_t last_wake = xTaskGetTickCount();
 
@@ -454,6 +533,13 @@ static void display_task(void *arg)
         portENTER_CRITICAL(&s_mux);
         transfer_t transfer = s_transfer;
         portEXIT_CRITICAL(&s_mux);
+
+        int wanted = display_rotation();
+        if (wanted != rotation && apply_rotation(wanted)) {
+            rotation = wanted;
+            drawn = false;
+            drawn_page = 0; // no sliding from a picture of the other orientation
+        }
 
         uint32_t generation = catalog_generation();
         memset(&s_model, 0, sizeof(s_model));
@@ -489,12 +575,13 @@ static void display_task(void *arg)
 
 void display_init(void)
 {
+    load_rotation();
     esp_err_t err = lcd_panel_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "no screen: %s", esp_err_to_name(err));
         return;
     }
-    s_strip = heap_caps_malloc(GFX_W * GFX_STRIP_H * sizeof(*s_strip), MALLOC_CAP_DMA);
+    s_strip = heap_caps_malloc(GFX_STRIP_PIXELS * sizeof(*s_strip), MALLOC_CAP_DMA);
     if (!s_strip || xTaskCreate(display_task, "display", TASK_STACK, NULL, TASK_PRIORITY, NULL) != pdPASS) {
         ESP_LOGE(TAG, "no screen: out of memory");
     }
@@ -506,6 +593,9 @@ void display_init(void) {}
 void display_ready(void) {}
 void display_set_hold(display_hold_t hold) { (void)hold; }
 void display_wake(void) {}
+bool display_present(void) { return false; }
+int display_rotation(void) { return 0; }
+esp_err_t display_set_rotation(int degrees) { (void)degrees; return ESP_ERR_NOT_SUPPORTED; }
 void display_transfer_begin(const char *path, size_t total) { (void)path; (void)total; }
 void display_transfer_progress(size_t received) { (void)received; }
 void display_transfer_saving(void) {}
