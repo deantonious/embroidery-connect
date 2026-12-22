@@ -18,3 +18,10 @@ CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="DIY"
 CONFIG_TINYUSB_DESC_PRODUCT_STRING="Embroidery Connect"
 CONFIG_TINYUSB_DESC_MSC_STRING="Embroidery Connect"
+# One whole flash page per USB write (see main/flash_coalesce.h); about 7 KB more RAM than the default 512.
+CONFIG_TINYUSB_MSC_BUFSIZE=4096
+# Twelve segments instead of four. Only what is in flight takes memory, at most ~17 KB for the one
+# transfer the server handles at a time, well inside the 64 KB a buffered upload leaves free.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=17280
+CONFIG_LWIP_TCP_WND_DEFAULT=17280
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=18

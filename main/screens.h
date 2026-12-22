@@ -38,6 +38,8 @@ typedef struct {
     uint8_t progress;      /* 0-100 */
     uint16_t seconds_left; /* pairing */
     char backend[8];       /* "SD" / "Flash" */
+    char card_fs[16];      /* storage error: what an unreadable card holds; empty otherwise */
+    bool card_unused;      /* a card is in the slot but doesn't respond */
     bool space_known;
     uint64_t total_bytes, free_bytes;
     uint32_t design_count;

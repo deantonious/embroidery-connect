@@ -166,6 +166,8 @@ static bool write_file(const char *text, size_t len)
     }
     bool ok = fwrite(text, 1, len, f) == len;
     ok = fclose(f) == 0 && ok;
+    // The new text has to be in flash before the old file goes.
+    ok = ok && storage_flush() == ESP_OK;
     if (ok) {
         // FAT refuses to delete a read-only file, so the attribute comes off first.
         storage_set_read_only(DEVICE_INFO_FILE, false);
@@ -177,7 +179,7 @@ static bool write_file(const char *text, size_t len)
     }
     // Back on in every case, also on an old file whose replacement failed.
     storage_set_read_only(DEVICE_INFO_FILE, true);
-    return ok;
+    return storage_flush() == ESP_OK && ok;
 }
 
 /**

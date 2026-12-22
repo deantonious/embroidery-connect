@@ -15,6 +15,9 @@ esp_err_t wifi_prov_start(void);
 net_state_t wifi_prov_state(void);
 void wifi_prov_ip(char *buf, size_t len);
 void wifi_prov_forget_and_restart(void);
+// Call on any HTTP traffic: modem sleep stays off until the traffic has been quiet for a while.
+// Cheap and safe from any task; does nothing while the setup access point is up.
+void wifi_prov_stay_awake(void);
 // The device's hostname (reachable as <hostname>.local). Defaults to CONFIG_EC_HOSTNAME and can
 // be changed at runtime; the choice is kept in NVS and survives forgetting Wi-Fi.
 const char *wifi_prov_hostname(void);

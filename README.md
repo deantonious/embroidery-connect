@@ -35,6 +35,8 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - [Manager page](#manager-page)
 - [Status light](#status-light)
 - [Screen](#screen)
+- [TF card](#tf-card)
+- [Transfer speed](#transfer-speed)
 - [Reliability](#reliability)
 - [HTTP API](#http-api)
 - [Sending a design](#sending-a-design)
@@ -296,7 +298,7 @@ When it shows what:
 | When | Screen |
 | --- | --- |
 | Starting up | The logo, **Embroidery Connect**, "Starting…" |
-| The drive can't be read | **Storage error** |
+| The drive can't be read | **Storage error**, or what is wrong with the card, such as **Card is exFAT / Use FAT32** |
 | BOOT held for 2 s, then 5 s | **Keep holding to forget Wi-Fi**, then **Forgetting Wi-Fi** |
 | A file is arriving | **Receiving** with the name and a progress bar, then **Saving…** (when the file was buffered in memory), then **Saved** or **Failed** for 3 s |
 | Pairing window open (on your Wi-Fi) | The access code and the seconds left |
@@ -328,11 +330,33 @@ Under **Embroidery Connect** in `idf.py menuconfig`:
 | `EC_DISPLAY_SLIDE_S` | 5 | Seconds per slide (2 to 60) |
 | `EC_DISPLAY_DIM_AFTER_S` | 300 | Idle seconds before the screen dims to 10 % (0 = never) |
 
+## TF card
+
+Boards with a card slot (today the T-Dongle-S3) use the card as the drive when one is in the slot at power-on, and the internal storage otherwise. Insert or remove a card only with the device unplugged.
+
+The card has to be **FAT32** or FAT16, which is also what embroidery machines read. Cards of 64 GB and more are usually sold formatted as **exFAT**, which the device can't read. NTFS and GPT-partitioned cards can't be read either.
+
+A card that can't be read is never touched. The screen says what is wrong, `/api/status` reports it, and the web page offers two ways out:
+
+- Format it as FAT32 on a computer. This is the way if anything on the card is still needed: copy it off first.
+- Press **Format card…** on the web page and type `ERASE`. **Everything on the card is erased.** It becomes FAT32 (FAT16 up to 512 MB) in one partition. A big card can take a few minutes; keep the device plugged in until it is done.
+
+A card that can be read is never formatted by the device, and nothing is formatted without being asked for. A card with read errors is not offered for formatting.
+
+At power-on the device tries a card several times, also at a lower speed and with one data line. An empty slot costs under half a second; a card that does not answer can delay the start by about 10 seconds. If the card still does not respond, the internal storage is used and the web page and the screen say so: **unplug the device and plug it in again**.
+
+## Transfer speed
+
+- **Internal storage** is flash memory that is erased 4 KB at a time. The firmware collects the small writes of the file system and of the machine into whole 4 KB pieces before they go to flash, which needs far fewer erases. Nothing stays only in memory once a command from the computer or a request over Wi-Fi has been answered.
+- **Wi-Fi** power saving is off while the device is being used over HTTP, and back on about 10 seconds after the last request, so that an idle device draws little from the machine's USB port.
+- **USB** on the ESP32-S3 is full speed, about 1 MB/s at the very most, with or without a card.
+
 ## Reliability
 
 - **Receive first, then write.** The whole upload is held in memory (PSRAM on the S3-Zero) and only when it has arrived completely is the drive taken from the machine. A dropped connection never touches the drive. If a file is too big for memory (a T-Dongle without PSRAM and a large file), it is streamed to the drive instead.
 - **Read-back check.** The saved file is read back and compared before `201` is returned. A mismatch restores the previous copy and returns `500`.
 - **One USB reconnect per burst.** After a change the drive stays with the stick for about 0.8 s; more changes in that time (several uploads or deletes in a row) reuse it. Then the stick unplugs and replugs itself once, so the machine rescans.
+- **Power cuts.** A file is not reported as saved before it is in flash or on the card. As on any FAT drive, pulling the plug in the middle of a write can still damage what is being written, including the folder or file table that lists the files. Don't unplug while the light says writing, and keep copies of your designs on a computer.
 - **No automatic format after first setup.** A blank stick formats itself once. After that, a volume that fails to mount is left alone: Wi-Fi and the web page keep running, the light is solid red, uploads return `503`, and `storageOk` is `false`. The web page then shows a **Format drive** button (also when the drive is FAT12), which calls `POST /api/format`.
 - **Power.** Wi-Fi transmit power is capped at 15 dBm (`EC_WIFI_MAX_TX_QDBM`) to ease the load on weak USB ports. `uptime` and `reset` in `/api/status` tell you whether a "disconnect" was really a restart (`brownout`, `panic`, `watchdog`).
 
@@ -350,12 +374,15 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
 | `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
 | `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
-| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401 |
+| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
+| `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |
 | `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401 |
 | `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401 |
 | `POST /api/display?rotation=` | yes | Rotate the screen: `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 404 (no screen), 500 |
 
 `GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
+
+`card` appears only on boards with a card slot: `state` is `none` (no card), `ready` (in use), `unreadable` (in the slot, but its file system can't be read) or `error` (a card seems to be there but does not respond; `storage` is then `Flash`). With `ready` and `unreadable` there is `size` in bytes, and `fs`: `FAT32`, `FAT16`, `FAT12`, `exFAT`, `NTFS`, `GPT`, `damaged FAT`, `no file system` or `read error`.
 
 ## Sending a design
 
@@ -386,6 +413,7 @@ While a file is listed, written or deleted, the drive is briefly taken away from
 - **Stick seemed to disconnect.** Check `reset` and `uptime` in `/api/status`: `brownout` points at a weak USB port, `panic` or `watchdog` at a firmware problem.
 - **Machine shows an empty file list, but the files are there on a PC.** The drive is probably FAT12, which some machines can't read. Sticks set up by early firmware could have been formatted that way. Check `fs` in `/api/status` (the stick's page also shows a warning), copy your designs off, use **Format drive** on the stick's page (FAT16, 512-byte clusters), then copy them back.
 - **Can't find the device on the network.** Plug it into a PC and open `DEVICE-INFO.TXT` on the drive: it shows the address the device last had.
+- **The files on a card are missing, others show instead.** The card did not respond and the internal storage is in use. Unplug the device and plug it in again. `card.state` in `/api/status` is then `error`.
 - **Lost the access code.** Tap **BOOT** and open `http://embroidery-connect.local` within 120 seconds. A T-Dongle-S3 shows it on its screen.
 
 ## ☕ Support

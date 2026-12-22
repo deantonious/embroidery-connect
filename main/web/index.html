@@ -228,6 +228,20 @@ button.icon-button:hover {
   color: var(--text);
 }
 
+/* A TF card that is in the slot but can't be used. */
+.card-panel {
+  padding: 14px 16px;
+  border-color: var(--warning);
+}
+
+.card-panel p {
+  margin: 6px 0 0;
+}
+
+.card-panel button {
+  margin-top: 10px;
+}
+
 /* The "Rename device" dialog. */
 dialog {
   width: min(420px, calc(100vw - 32px));
@@ -1226,8 +1240,28 @@ footer .spacer {
   </div>
 </dialog>
 
+<dialog id="eraseDialog" aria-labelledby="eraseTitle">
+  <form id="eraseForm" method="dialog">
+    <h2 id="eraseTitle">Format the card</h2>
+    <p><b>Everything on the card will be erased</b>, including any designs on it. This can't be undone.</p>
+    <p class="muted">The card becomes FAT32. A big card can take a few minutes; leave the device plugged in until it is done.</p>
+    <label class="name-field"><input id="eraseInput" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Type ERASE to confirm" aria-label="Type ERASE to confirm"></label>
+    <div class="dialog-message muted" id="eraseMessage" role="status"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="eraseCancel">Cancel</button>
+      <button class="danger-filled" id="eraseConfirm" disabled>Erase and format</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="main">
   <section class="column">
+    <div id="cardPanel" class="panel card-panel hidden" role="alert">
+      <b id="cardTitle"></b>
+      <p id="cardText"></p>
+      <p class="muted" id="cardAdvice"></p>
+      <button class="secondary hidden" id="cardFormatButton">Format card…</button>
+    </div>
     <div id="pairPanel" class="panel pair-panel hidden">
       <b>Pair with this device.</b> <span class="muted">Press its button once and the code fills in by itself, or type it.</span>
       <div class="inline pair-form"><input id="codeInput" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="8-digit code" aria-label="Access code"><button id="pairButton">Pair</button></div>
@@ -1673,6 +1707,89 @@ let rotation = 0;
 let rotationChanges = 0;
 let rotating = false;
 
+const CARD_PROBLEMS = {
+  exFAT: "This card is formatted as exFAT, which the device and most embroidery machines can't read.",
+  NTFS: "This card is formatted as NTFS, which the device and most embroidery machines can't read.",
+  GPT: "This card has a GPT partition table, which the device can't read.",
+  "damaged FAT": "The card's file system is damaged.",
+  "read error": "The card gives read errors.",
+  "no file system": "This card has no file system the device can read.",
+};
+
+/** "31.9 GB" for a card's size; formatBytes() counts the way drives are filled, not sold. */
+const cardSize = (bytes) => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.round(bytes / 1e6) + " MB";
+
+/** Explains a card that is in the slot but can't be used. Devices without a slot report none. */
+function showCard(card) {
+  const unreadable = card?.state === "unreadable";
+  const silent = card?.state === "error";
+  byId("cardPanel").classList.toggle("hidden", !unreadable && !silent);
+  byId("dropZone").classList.toggle("hidden", unreadable);
+  if (!unreadable && !silent) return;
+  byId("cardTitle").textContent = silent
+    ? "The card isn't responding"
+    : "The card can't be used" + (card.size ? " (" + cardSize(card.size) + ")" : "");
+  byId("cardText").textContent = silent
+    ? "Unplug the device and plug it in again."
+    : CARD_PROBLEMS[card.fs] || CARD_PROBLEMS["no file system"];
+  const readError = card.fs === "read error";
+  byId("cardAdvice").textContent = silent
+    ? "Until then the device's internal storage is in use, so the files shown are not the card's."
+    : readError
+      ? "Try it in a computer, or use another card."
+      : (card.fs === "damaged FAT" ? "A computer may still be able to repair it or recover its files. " : "") +
+        "Either format it as FAT32 on a computer, or format it here, which erases everything on it.";
+  byId("cardFormatButton").classList.toggle("hidden", !unreadable || readError);
+}
+
+let erasing = false;
+
+byId("cardFormatButton").onclick = () => {
+  byId("eraseInput").value = "";
+  byId("eraseConfirm").disabled = true;
+  byId("eraseMessage").textContent = "";
+  byId("eraseMessage").className = "dialog-message muted";
+  byId("eraseDialog").showModal();
+  byId("eraseInput").focus();
+};
+byId("eraseInput").oninput = () => {
+  byId("eraseConfirm").disabled = erasing || byId("eraseInput").value.trim() !== "ERASE";
+};
+byId("eraseCancel").onclick = () => byId("eraseDialog").close();
+// Closing wouldn't stop the format, only hide how it went.
+byId("eraseDialog").addEventListener("cancel", (event) => {
+  if (erasing) event.preventDefault();
+});
+byId("eraseForm").onsubmit = async (event) => {
+  event.preventDefault();
+  if (erasing || byId("eraseInput").value.trim() !== "ERASE") return;
+  erasing = true;
+  byId("eraseConfirm").disabled = byId("eraseCancel").disabled = byId("eraseInput").disabled = true;
+  const message = byId("eraseMessage");
+  message.className = "dialog-message muted";
+  message.textContent = "Formatting… this can take a few minutes. Don't unplug the device.";
+  let problem = "";
+  try {
+    const response = await api("/api/format?confirm=erase-card", { method: "POST" });
+    if (response.status === 401) byId("eraseDialog").close();
+    else if (!response.ok) problem = "Failed: " + (await errorText(response));
+  } catch (error) {
+    problem = "Lost the connection. Reload the page to see whether the card was formatted.";
+  }
+  erasing = false;
+  byId("eraseCancel").disabled = byId("eraseInput").disabled = false;
+  byId("eraseInput").oninput();
+  if (problem) {
+    message.className = "dialog-message text-error";
+    message.textContent = problem;
+  } else if (byId("eraseDialog").open) {
+    byId("eraseDialog").close();
+    byId("deviceMessage").textContent = "Card formatted.";
+  }
+  await loadStatus();
+  loadFiles();
+};
+
 /** Fills in the header pill and the stat cards. */
 async function loadStatus() {
   try {
@@ -1697,7 +1814,9 @@ async function loadStatus() {
     byId("uptime").textContent = formatUptime(s.uptime);
     byId("lastStart").textContent = "Last start: " + s.reset;
     byId("formatWarning").classList.toggle("hidden", !s.formatRecommended);
-    byId("formatButton").classList.toggle("hidden", !storageBroken && !s.formatRecommended);
+    // A card is never formatted this way; an unreadable one has its own button above.
+    byId("formatButton").classList.toggle("hidden", s.storage === "SD" || (!storageBroken && !s.formatRecommended));
+    showCard(s.card);
   } catch (error) {
     byId("statusDot").className = "status-dot error";
     byId("statusText").textContent = "Offline";

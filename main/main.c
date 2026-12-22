@@ -113,7 +113,7 @@ void app_main(void)
     ESP_ERROR_CHECK(http_api_start());
     device_info_start();
 
-    xTaskCreate(watch_boot_button, "boot_btn", 3072, NULL, 5, NULL);
+    xTaskCreate(watch_boot_button, "boot_btn", 4096, NULL, 5, NULL);
     xTaskCreate(follow_network_state, "net_led", 3072, NULL, 4, NULL);
     display_ready();
     ESP_LOGI(TAG, "heap free %u B, largest block %u B", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),

@@ -19,6 +19,9 @@ esp_err_t storage_init(void);
  * @return ESP_OK on success, or the error from installing the USB driver.
  */
 esp_err_t storage_start_usb(void);
+// Flushes and leaves a card idle before a restart; the drive can't be used afterwards. Registered
+// as a shutdown handler, so esp_restart() does this by itself.
+void storage_shutdown(void);
 const char *storage_backend_name(void);
 bool storage_ok(void);
 // FAT type found by the last successful volume check. A FAT12 internal drive is flagged because some
@@ -33,6 +36,15 @@ esp_err_t storage_begin_local(bool will_change);
 // After a change the drive stays local for a short idle window; the USB host gets it back (with
 // one forced re-enumeration) once no further take arrives in that time.
 void storage_end_local(bool changed);
+/**
+ * @brief Puts every write so far into flash.
+ *
+ * Writes to the internal drive are gathered into whole flash pages, so call this before telling
+ * anyone that data is safe. storage_end_local() does it too but can only log a failure.
+ *
+ * @return ESP_OK, or the first write failure not reported yet.
+ */
+esp_err_t storage_flush(void);
 
 // True while the drive is away from the USB host, including the idle window and the replug.
 bool storage_is_local(void);
@@ -52,3 +64,21 @@ esp_err_t storage_space(uint64_t *total_bytes, uint64_t *free_bytes);
 esp_err_t storage_set_read_only(const char *name, bool read_only);
 // Explicit re-format of the internal volume. Not supported on a TF card.
 esp_err_t storage_format(void);
+
+typedef struct {
+    const char *state; // "none", "ready", "unreadable" or "error" (present but not responding)
+    const char *fs;    // what is on it; NULL without a card that answers
+    uint64_t size;     // bytes; 0 if unknown
+} storage_card_t;
+
+// false on boards without a card slot.
+bool storage_card_status(storage_card_t *out);
+/**
+ * @brief Erases and formats a card that can't be read, on the user's explicit request.
+ *
+ * Takes minutes on a big card. USB is not started; call storage_start_usb() afterwards.
+ *
+ * @return ESP_OK; ESP_ERR_INVALID_STATE unless an unreadable card is in use (a readable one is never
+ *         formatted); ESP_ERR_NOT_SUPPORTED for a card with read errors; else the failure.
+ */
+esp_err_t storage_format_card(void);

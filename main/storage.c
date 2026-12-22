@@ -13,6 +13,9 @@
 #include "nvs.h"
 #include "wear_levelling.h"
 #include "status_led.h"
+#include "flash_wrap.h"
+#include "usb_msc.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -24,9 +27,9 @@
 #include "tusb_console.h"
 #endif
 #if BOARD_HAS_SDMMC
-#include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
 #include "diskio_sdmmc.h"
+#include "sd_card.h"
 #endif
 
 static const char *TAG = "storage";
@@ -49,6 +52,8 @@ static BYTE s_fs_type;
 static wl_handle_t s_wl = WL_INVALID_HANDLE;
 #if BOARD_HAS_SDMMC
 static sdmmc_card_t s_card;
+static card_fs_t s_card_fs;
+static bool s_card_stuck; /* a card answers but can't be started; internal flash stands in */
 #endif
 
 static bool flag_get(void)
@@ -108,7 +113,8 @@ static FRESULT probe_once(void)
         return FR_NOT_ENOUGH_CORE;
     }
     char drv[3] = {(char)('0' + pdrv), ':', 0};
-    FRESULT r = f_mount(fs, drv, 1);
+    // What is checked has to be what is in flash, not what is still waiting to be written.
+    FRESULT r = flash_wrap_flush() == ESP_OK ? f_mount(fs, drv, 1) : FR_DISK_ERR;
     if (r == FR_OK) {
         s_fs_type = fs->fs_type;
     }
@@ -155,40 +161,18 @@ static esp_err_t format_flash(void)
     }
     release_diskio(pdrv);
     free(work);
-    return err;
+    esp_err_t flushed = flash_wrap_flush();
+    return err != ESP_OK ? err : flushed;
 }
 
 #if BOARD_HAS_SDMMC
 static esp_err_t init_sd(void)
 {
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.width = 4;
-    slot.clk = BOARD_SD_CLK;
-    slot.cmd = BOARD_SD_CMD;
-    slot.d0 = BOARD_SD_D0;
-    slot.d1 = BOARD_SD_D1;
-    slot.d2 = BOARD_SD_D2;
-    slot.d3 = BOARD_SD_D3;
-    slot.cd = SDMMC_SLOT_NO_CD;
-    slot.wp = SDMMC_SLOT_NO_WP;
-
-    esp_err_t err = sdmmc_host_init();
+    esp_err_t err = sd_card_init(&s_card);
     if (err != ESP_OK) {
+        s_card_stuck = err != ESP_ERR_NOT_FOUND;
         return err;
     }
-    err = sdmmc_host_init_slot(host.slot, &slot);
-    if (err != ESP_OK) {
-        sdmmc_host_deinit();
-        return err;
-    }
-
-    err = sdmmc_card_init(&host, &s_card);
-    if (err != ESP_OK) {
-        sdmmc_host_deinit();
-        return err;
-    }
-
     const tinyusb_msc_sdmmc_config_t cfg = {
         .card = &s_card,
         .mount_config.format_if_mount_failed = false,
@@ -196,7 +180,8 @@ static esp_err_t init_sd(void)
     };
     err = tinyusb_msc_storage_init_sdmmc(&cfg);
     if (err != ESP_OK) {
-        sdmmc_host_deinit();
+        sd_card_shutdown(&s_card);
+        s_card_stuck = true;
     }
     return err;
 }
@@ -231,6 +216,10 @@ static esp_err_t init_flash(void)
 
 static esp_err_t usb_start(void)
 {
+    esp_err_t flushed = flash_wrap_flush();
+    if (flushed != ESP_OK) {
+        ESP_LOGE(TAG, "flush before USB: %s", esp_err_to_name(flushed));
+    }
     const tinyusb_config_t tusb_cfg = {0};
     esp_err_t err = tinyusb_driver_install(&tusb_cfg);
     if (err != ESP_OK) {
@@ -273,12 +262,22 @@ static bool volume_usable(void)
     return false;
 }
 
+static void flush_logged(void)
+{
+    esp_err_t err = flash_wrap_flush();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "flush: %s", esp_err_to_name(err));
+    }
+}
+
 static void unmount_locked(void)
 {
+    flush_logged();
     esp_err_t err = tinyusb_msc_storage_unmount();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "unmount: %s", esp_err_to_name(err));
     }
+    flush_logged();
     s_mounted = false;
 }
 
@@ -320,6 +319,31 @@ static void idle_timer_cb(void *arg)
     xTaskNotifyGive(s_handback_task);
 }
 
+// A restart does not power a card off, so it has to be left idle or it may not come up again.
+void storage_shutdown(void)
+{
+    static bool done;
+    if (done || !s_lock) {
+        return;
+    }
+    done = true;
+    // Kept for good, so that nothing starts on the drive again.
+    bool locked = xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) == pdTRUE;
+    if (s_usb_started) {
+        tud_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    usb_msc_lock(); // lets a host write under way finish
+    flush_logged();
+#if BOARD_HAS_SDMMC
+    if (s_is_sd && locked) {
+        sd_card_shutdown(&s_card);
+    }
+#else
+    (void)locked;
+#endif
+}
+
 esp_err_t storage_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
@@ -332,7 +356,15 @@ esp_err_t storage_init(void)
         return ESP_ERR_NO_MEM;
     }
 
-    esp_err_t err = ESP_FAIL;
+    esp_err_t err = flash_wrap_init();
+    if (err != ESP_OK) {
+        return err;
+    }
+    // Every planned restart goes through this, whoever asks for it.
+    if (esp_register_shutdown_handler(storage_shutdown) != ESP_OK) {
+        ESP_LOGW(TAG, "no shutdown handler");
+    }
+
     bool ready = false;
 
 #if BOARD_HAS_SDMMC
@@ -340,8 +372,10 @@ esp_err_t storage_init(void)
     if (err == ESP_OK) {
         s_is_sd = true;
         ready = true;
+    } else if (s_card_stuck) {
+        ESP_LOGE(TAG, "SD card not responding (%s), using internal flash", esp_err_to_name(err));
     } else {
-        ESP_LOGW(TAG, "no usable SD card (%s), using internal flash", esp_err_to_name(err));
+        ESP_LOGI(TAG, "no SD card, using internal flash");
     }
 #endif
 
@@ -352,7 +386,19 @@ esp_err_t storage_init(void)
         }
     }
 
+#if BOARD_HAS_SDMMC
+    usb_msc_init(s_wl, s_is_sd ? &s_card : NULL);
+#else
+    usb_msc_init(s_wl, NULL);
+#endif
+
     if (!volume_usable()) {
+#if BOARD_HAS_SDMMC
+        if (s_is_sd) {
+            s_card_fs = sd_card_classify(&s_card);
+            ESP_LOGE(TAG, "card: %s", card_fs_name(s_card_fs));
+        }
+#endif
         ESP_LOGE(TAG, "%s volume is unreadable; left untouched, USB drive disabled", storage_backend_name());
         status_led_set_storage_error(true);
         return ESP_OK;
@@ -366,10 +412,10 @@ esp_err_t storage_init(void)
 
 esp_err_t storage_start_usb(void)
 {
-    if (!s_ok || s_usb_started) {
-        return ESP_OK;
-    }
-    return usb_start();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = !s_ok || s_usb_started ? ESP_OK : usb_start();
+    xSemaphoreGive(s_lock);
+    return err;
 }
 
 const char *storage_backend_name(void)
@@ -397,7 +443,15 @@ esp_err_t storage_begin_local(bool will_change)
             xSemaphoreGive(s_lock);
             return ESP_ERR_TIMEOUT;
         }
+        usb_msc_lock();
+        // A host write command may still be waiting for its status: it must not report success if
+        // what it wrote is lost here.
+        if (flash_wrap_flush() != ESP_OK) {
+            ESP_LOGE(TAG, "flush before mounting failed");
+            usb_msc_report_lost_write();
+        }
         esp_err_t err = tinyusb_msc_storage_mount(STORAGE_MOUNT);
+        usb_msc_unlock();
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "mount: %s", esp_err_to_name(err));
             xSemaphoreGive(s_lock);
@@ -411,8 +465,14 @@ esp_err_t storage_begin_local(bool will_change)
     return ESP_OK;
 }
 
+esp_err_t storage_flush(void)
+{
+    return flash_wrap_flush();
+}
+
 void storage_end_local(bool changed)
 {
+    flush_logged();
     if (changed) {
         s_pending = true;
     }
@@ -453,6 +513,7 @@ esp_err_t storage_format(void)
         if (!s_usb_started) {
             err = usb_start();
         } else if (tud_mounted()) {
+            flush_logged();
             tud_disconnect();
             vTaskDelay(pdMS_TO_TICKS(1000));
             tud_connect();
@@ -518,4 +579,54 @@ esp_err_t storage_space(uint64_t *total_bytes, uint64_t *free_bytes)
         *free_bytes = free_b;
     }
     return ESP_OK;
+}
+
+bool storage_card_status(storage_card_t *out)
+{
+#if BOARD_HAS_SDMMC
+    *out = (storage_card_t){.state = "none", .fs = NULL, .size = 0};
+    if (s_is_sd) {
+        out->state = s_ok ? "ready" : "unreadable";
+        out->fs = s_ok ? storage_fat_type() : card_fs_name(s_card_fs);
+        out->size = (uint64_t)s_card.csd.capacity * s_card.csd.sector_size;
+    } else if (s_card_stuck) {
+        out->state = "error";
+    }
+    return true;
+#else
+    (void)out;
+    return false;
+#endif
+}
+
+esp_err_t storage_format_card(void)
+{
+#if BOARD_HAS_SDMMC
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    // Only a card that can't be read, checked again now: a readable one is never erased. Nor is one
+    // that gives read errors, whose files may still be there.
+    if (s_is_sd && !s_ok && !s_usb_started) {
+        if (probe(PROBE_RETRIES) == FR_OK) {
+            ESP_LOGW(TAG, "the card can be read after all, not formatting; restart to use it");
+        } else if ((s_card_fs = sd_card_classify(&s_card)) != CARD_FS_READ_ERROR) {
+            err = sd_card_format(&s_card);
+            if (err == ESP_OK && probe(PROBE_RETRIES) != FR_OK) {
+                err = ESP_FAIL;
+            }
+            if (err == ESP_OK) {
+                s_ok = true;
+                status_led_set_storage_error(false);
+            } else {
+                s_card_fs = sd_card_classify(&s_card);
+            }
+        } else {
+            err = ESP_ERR_NOT_SUPPORTED;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }

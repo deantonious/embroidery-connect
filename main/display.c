@@ -291,6 +291,10 @@ static bool model_status(screen_model_t *m, const transfer_t *transfer)
     }
     if (!storage_ok()) {
         m->id = SCREEN_STORAGE_ERROR;
+        storage_card_t card;
+        if (storage_card_status(&card) && strcmp(card.state, "unreadable") == 0) {
+            strlcpy(m->card_fs, card.fs, sizeof(m->card_fs));
+        }
         return true;
     }
     int hold = atomic_load(&s_hold);
@@ -408,6 +412,8 @@ static void model_slideshow(screen_model_t *m, int64_t now, transfer_t *transfer
         m->space_known = catalog_space(&m->total_bytes, &m->free_bytes);
         m->design_count = catalog_count();
         m->usb_host = storage_usb_host_connected();
+        storage_card_t card;
+        m->card_unused = storage_card_status(&card) && strcmp(card.state, "error") == 0;
     } else {
         m->id = SCREEN_ACCESS;
         strlcpy(m->code, http_api_access_code(), sizeof(m->code));

@@ -12,6 +12,10 @@ ESP-IDF firmware that turns an ESP32-S3 board into a USB flash drive for embroid
 | --- | --- |
 | `main/main.c` | Startup order and the BOOT button (tap: pairing window, hold 5 s: forget Wi-Fi) |
 | `main/storage.c` | The FAT volume (internal flash via wear levelling, or a TF card), handing the drive between the machine and the firmware, the USB reconnect after a change |
+| `main/flash_coalesce.c`, `main/flash_wrap.c` | Collects 512-byte writes into 4096-byte flash pages; the core is plain C, the wrapper replaces `wl_read`, `wl_write` and `wl_erase_range` |
+| `main/usb_msc.c` | The USB drive's read, write and flush behaviour, replacing parts of esp_tinyusb and TinyUSB |
+| `main/sd_card.c`, `main/card_fs.c` | TF card start-up, shutdown and formatting; telling what is on a card that can't be read |
+| `main/dev_routes.c` | Development only (`EC_DEV_DOWNLOAD_ROUTE`, off by default): restart into download mode and heap figures over HTTP |
 | `main/http_api.c` | The HTTP server, access code, pairing window, CORS, every `/api/*` and `/files` route, and serving `index.html` |
 | `main/wifi_prov.c` | Wi-Fi station and setup access point, captive portal, `/setup`, `/api/scan`, `/api/wifi`, hostname and mDNS, NVS storage of credentials and hostname |
 | `main/status_led.c` | The single status LED (WS2812, APA102 or none) |
@@ -48,6 +52,16 @@ On Windows, run `idf.py` from PowerShell or cmd with the ESP-IDF environment loa
 
 Flashing needs download mode, which only a person can do: hold BOOT while plugging in, or hold BOOT, tap RESET, release BOOT. The native USB port is the drive, so there is no serial port in normal use; logs come out on UART0 (GPIO43, 115200). `boards/usb_log.defaults` adds a USB serial port for debugging, but some machines reject that composite device. `idf.py flash` writes the bootloader, partition table and app; the `storage` partition with the user's designs survives (unless you change the partition table).
 
+## Wrapped functions
+
+`main/CMakeLists.txt` passes `-Wl,--wrap=` for `wl_read`, `wl_write`, `wl_erase_range`, `tud_msc_read10_cb`, `tud_msc_write10_cb`, `tud_msc_scsi_cb` and `usbd_edpt_xfer`, so that calls made by FatFs, esp_tinyusb and TinyUSB reach our code. Don't edit `managed_components/`. After updating ESP-IDF or esp_tinyusb, check in the disassembly that the calls still go to `__wrap_*`, and that TinyUSB still sends the 13-byte status (CSW) through `usbd_edpt_xfer`.
+
+- **Order.** Writes reach flash in the order they were issued; the buffer holds one contiguous run within one page. Don't turn it into a cache that reorders, and never read, change and write back a whole page: a power cut would take the neighbouring sectors with it.
+- **Flush.** Nothing may stay only in RAM after an operation has ended. Call `storage_flush()` (or `flash_wrap_flush()` inside storage) after anything that writes, before unmounting and before reading back to verify, and pass its error on.
+- **USB writes are synchronous** and report failure to the host. Don't return partial counts from the write callback: this TinyUSB version then writes to the wrong sectors.
+- **Wear levelling.** ESP-IDF 5.4 `wl_write`/`wl_read` translate only the start address, so a call must not cross a 4096-byte page boundary unless it is aligned to it.
+- **Cards** are only formatted on the user's explicit request (`confirm=erase-card`), and only when they can't be read.
+
 ## Rules that matter here
 
 - **Never risk the user's files.** Uploads are received completely into RAM (PSRAM where present), then written to a temporary file, read back, verified and renamed. A dropped upload must never touch the drive. Do not weaken this path, and keep the "no automatic format after first setup" rule.
@@ -63,7 +77,7 @@ Flashing needs download mode, which only a person can do: hold BOOT while pluggi
 
 ## Checking your work
 
-There are no automated tests. Before calling something done:
+There are no automated tests in the repository. Before calling something done:
 
 1. Build every board the change can affect, and report the app size against the 0x180000 partition.
 2. For web page changes, open the page against a real device or a local mock of the API, and check light, dark and a narrow window.

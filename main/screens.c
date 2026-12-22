@@ -120,6 +120,25 @@ static void notice(gfx_t *g, const gfx_icon_t *icon, uint16_t c, const char *tit
     centered(g, 65, SMALL, COLOR_MUTED, detail);
 }
 
+/* For an unreadable card the screen can say what is wrong and what helps. */
+static void storage_error_text(const screen_model_t *m, char *title, size_t size, const char **detail)
+{
+    *detail = "Open the web page";
+    if (m->card_fs[0] == '\0') {
+        snprintf(title, size, "Storage error");
+    } else if (strcmp(m->card_fs, "exFAT") == 0 || strcmp(m->card_fs, "NTFS") == 0) {
+        snprintf(title, size, "Card is %s", m->card_fs);
+        *detail = "Use FAT32";
+    } else if (strcmp(m->card_fs, "GPT") == 0) {
+        snprintf(title, size, "Card uses GPT");
+        *detail = "Use FAT32";
+    } else if (strcmp(m->card_fs, "read error") == 0) {
+        snprintf(title, size, "Card read error");
+    } else {
+        snprintf(title, size, "Card not readable");
+    }
+}
+
 static void draw_boot(gfx_t *g)
 {
     gfx_icon(g, (g->w - icon_logo.w) / 2, 2, &icon_logo, COLOR_TEXT);
@@ -193,8 +212,10 @@ static void draw_storage(const screen_model_t *m, gfx_t *g)
     centered_at(g, ring_x + d / 2, ring_y + 20, MEDIUM, COLOR_TEXT, space.used, d - 16);
     centered_at(g, ring_x + d / 2, ring_y + 34, SMALL, COLOR_MUTED, "used", d - 16);
 
-    gfx_icon(g, column, 3, sd ? &icon_sd : &icon_chip, COLOR_ACCENT);
-    gfx_text_fit(g, column + 15, 5, SMALL, COLOR_ACCENT, sd ? "SD card" : "Internal", width - 15);
+    const uint16_t accent = m->card_unused ? COLOR_AMBER : COLOR_ACCENT;
+    gfx_icon(g, column, 3, sd || m->card_unused ? &icon_sd : &icon_chip, accent);
+    gfx_text_fit(g, column + 15, 5, SMALL, accent,
+                 m->card_unused ? "Card unused" : sd ? "SD card" : "Internal", width - 15);
     const gfx_font_t *f = fitting(free_line, width);
     gfx_text_fit(g, column, f == MEDIUM ? 21 : 22, f, COLOR_TEXT, free_line, width);
     gfx_text_fit(g, column, 37, SMALL, COLOR_MUTED, total_line, width);
@@ -546,7 +567,11 @@ static void portrait_storage(const screen_model_t *m, gfx_t *g)
     space_t space;
     describe_space(m, &space);
 
-    title_row(g, 4, sd ? &icon_sd : &icon_chip, COLOR_ACCENT, sd ? "SD card" : "Internal");
+    if (m->card_unused) {
+        title_row(g, 4, &icon_sd, COLOR_AMBER, "SD unused");
+    } else {
+        title_row(g, 4, sd ? &icon_sd : &icon_chip, COLOR_ACCENT, sd ? "SD card" : "Internal");
+    }
     const int d = 58, ring_y = 20;
     gfx_ring(g, (g->w - d) / 2, ring_y, d, 7, space.percent, space.level, COLOR_SURFACE);
     centered_at(g, g->w / 2, ring_y + 19, MEDIUM, COLOR_TEXT, space.used, d - 14);
@@ -649,9 +674,13 @@ static void draw_portrait(const screen_model_t *m, gfx_t *g)
     case SCREEN_BOOT:
         portrait_boot(g);
         break;
-    case SCREEN_STORAGE_ERROR:
-        portrait_notice(g, &icon_sd_large, COLOR_RED, "Storage error", "Open the web page");
+    case SCREEN_STORAGE_ERROR: {
+        char title[24];
+        const char *detail;
+        storage_error_text(m, title, sizeof(title), &detail);
+        portrait_notice(g, &icon_sd_large, COLOR_RED, title, detail);
         break;
+    }
     case SCREEN_HOLD:
         portrait_hold(g);
         break;
@@ -707,9 +736,13 @@ void screens_draw(const screen_model_t *m, gfx_t *g)
     case SCREEN_BOOT:
         draw_boot(g);
         break;
-    case SCREEN_STORAGE_ERROR:
-        notice(g, &icon_sd_large, COLOR_RED, "Storage error", "Open the web page");
+    case SCREEN_STORAGE_ERROR: {
+        char title[24];
+        const char *detail;
+        storage_error_text(m, title, sizeof(title), &detail);
+        notice(g, &icon_sd_large, COLOR_RED, title, detail);
         break;
+    }
     case SCREEN_HOLD:
         notice(g, &icon_press, COLOR_AMBER, "Keep holding", "to forget Wi-Fi");
         break;

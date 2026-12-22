@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/inet.h"
 #include "lwip/sockets.h"
@@ -31,6 +32,7 @@ static const char *TAG = "wifi_prov";
 #define STA_TIMEOUT_S 20
 #define AP_RETRY_S 60
 #define AP_IP "192.168.4.1"
+#define AWAKE_US (10 * 1000 * 1000)
 
 extern const char setup_html_start[] asm("_binary_setup_html_start");
 extern const char setup_html_end[] asm("_binary_setup_html_end");
@@ -44,6 +46,11 @@ static bool s_mdns_ready;
 static char s_hostname[HOSTNAME_MAX + 1] = CONFIG_EC_HOSTNAME;
 static SemaphoreHandle_t s_lock;
 static esp_netif_t *s_sta_netif;
+
+static SemaphoreHandle_t s_awake_lock;
+static esp_timer_handle_t s_sleep_timer;
+static int64_t s_last_traffic_us;
+static bool s_awake;
 
 static volatile bool s_dns_run;
 static volatile TaskHandle_t s_dns_task;
@@ -160,6 +167,40 @@ static void dns_start(void)
 static void dns_stop(void)
 {
     s_dns_run = false;
+}
+
+/*
+ * Modem sleep parks the radio between beacons, which adds up to a fifth of a second to every
+ * exchange and throttles transfers. Leaving it off all the time would raise the idle current, and
+ * machines' USB ports are weak, so it is off only while someone is talking to the server.
+ */
+static void sleep_when_quiet(void *arg)
+{
+    (void)arg;
+    xSemaphoreTake(s_awake_lock, portMAX_DELAY);
+    int64_t left = s_last_traffic_us + AWAKE_US - esp_timer_get_time();
+    if (left > 0) {
+        esp_timer_start_once(s_sleep_timer, left);
+    } else {
+        s_awake = false;
+        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    }
+    xSemaphoreGive(s_awake_lock);
+}
+
+void wifi_prov_stay_awake(void)
+{
+    // The setup access point never sleeps, and the driver ignores the setting for it.
+    if (!s_sleep_timer || s_ap_up) {
+        return;
+    }
+    xSemaphoreTake(s_awake_lock, portMAX_DELAY);
+    s_last_traffic_us = esp_timer_get_time();
+    if (!s_awake && esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK) {
+        s_awake = true;
+        esp_timer_start_once(s_sleep_timer, AWAKE_US);
+    }
+    xSemaphoreGive(s_awake_lock);
 }
 
 // Wi-Fi transmit peaks are a classic cause of brownouts on weak host USB ports.
@@ -406,6 +447,13 @@ esp_err_t wifi_prov_start(void)
     }
     ESP_ERROR_CHECK(esp_wifi_start());
     cap_tx_power();
+
+    s_awake_lock = xSemaphoreCreateMutex();
+    const esp_timer_create_args_t sleep_args = {.callback = sleep_when_quiet, .name = "wifi_sleep"};
+    if (!s_awake_lock || esp_timer_create(&sleep_args, &s_sleep_timer) != ESP_OK) {
+        ESP_LOGW(TAG, "modem sleep stays at its default");
+        s_sleep_timer = NULL;
+    }
 
     if (!s_have_creds) {
         // APSTA even without credentials: the scan in /api/scan needs the STA interface.
@@ -760,7 +808,7 @@ static esp_err_t save_handler(httpd_req_t *req)
                              "Press the button on the device once while it's on your Wi-Fi.</p></body></html>");
     esp_err_t sent = httpd_resp_sendstr_chunk(req, NULL);
 
-    xTaskCreate(restart_task, "prov_restart", 2048, NULL, 5, NULL);
+    xTaskCreate(restart_task, "prov_restart", 4096, NULL, 5, NULL);
     return sent;
 }
 
