@@ -263,7 +263,9 @@ button.icon-button:hover {
   margin-right: 6px;
 }
 
-#machineSelect {
+#machineSelect,
+#folderParent,
+#incomingSelect {
   width: 100%;
   max-width: none;
 }
@@ -304,6 +306,12 @@ dialog h2 {
 
 dialog p {
   margin: 0 0 14px;
+}
+
+/* A caption above its field, in the New folder dialog. */
+.dialog-field {
+  display: block;
+  margin-top: 10px;
 }
 
 .name-field {
@@ -665,7 +673,23 @@ select {
   color: var(--accent);
 }
 
-/* The trash button at the end of each design row. */
+/* Marks the folder that designs from other apps go to. */
+.badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Keeps the name readable beside the badge on phones; the design count wraps instead. */
+.folder-row b:has(+ .badge) {
+  min-width: 6em;
+}
+
+/* The trash button at the end of each design row and empty folder row. */
 button.row-delete {
   flex: none;
   display: grid;
@@ -701,6 +725,12 @@ input.row-check {
 
 .design-list .row-check {
   visibility: hidden;
+}
+
+/* An empty folder has nothing to check. */
+.row-check:disabled {
+  opacity: 0.3;
+  cursor: default;
 }
 
 .design-list.selecting .row-check,
@@ -1432,6 +1462,34 @@ footer .spacer {
   </form>
 </dialog>
 
+<dialog id="folderDialog" aria-labelledby="folderTitle">
+  <form id="folderForm" method="dialog">
+    <h2 id="folderTitle">New folder</h2>
+    <label class="dialog-field"><span class="muted">Name</span><span class="name-field"><input id="folderName" autocomplete="off" spellcheck="false"></span></label>
+    <label class="dialog-field"><span class="muted">Inside</span><select id="folderParent"></select></label>
+    <div class="dialog-message" id="folderMessage" role="status"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="folderCancel">Cancel</button>
+      <button id="folderCreate">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="incomingDialog" aria-labelledby="incomingTitle">
+  <form id="incomingForm" method="dialog">
+    <h2 id="incomingTitle">Folder for incoming designs</h2>
+    <p class="muted">Designs that other apps send, such as ZigZag Studio, go here when the app doesn't choose a folder itself.</p>
+    <select id="incomingSelect" aria-label="Folder for incoming designs"></select>
+    <div class="dialog-message text-warning" id="incomingWarning" role="status"></div>
+    <p class="muted">Uploads from this page use Send to instead.</p>
+    <div class="dialog-message text-error" id="incomingMessage" role="alert"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="incomingCancel">Cancel</button>
+      <button id="incomingSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="machineDialog" aria-labelledby="machineTitle">
   <form id="machineForm" method="dialog">
     <h2 id="machineTitle">Your embroidery machine</h2>
@@ -1498,6 +1556,7 @@ footer .spacer {
     </div>
     <div class="list-header" id="listHeader"><h2>Stored Designs <span class="muted" id="designCount"></span></h2>
       <input id="search" placeholder="Search designs" aria-label="Search designs">
+      <button class="secondary" id="newFolderButton" aria-label="New folder" title="New folder"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10.5v5M9.5 13h5"/></svg></button>
       <button class="secondary" id="refreshButton" aria-label="Refresh" title="Refresh">↻</button></div>
     <!-- Replaces the header above while any design is checked. -->
     <div class="selection-bar hidden" id="selectionBar">
@@ -1535,6 +1594,7 @@ footer .spacer {
   <span id="codeDisplay" class="hidden">Code <span class="access-code" id="codeValue"></span></span>
   <button class="link" id="showCodeButton">Access code</button>
   <button class="link hidden" id="machineButton">Machine</button>
+  <button class="link hidden" id="incomingButton">Incoming folder</button>
   <button class="link hidden" id="rotateButton">Rotate screen</button>
   <button class="link" id="rescanButton">Rescan drive</button>
   <button class="link" id="forgetWifiButton">Forget Wi-Fi</button>
@@ -2323,6 +2383,8 @@ byId("machineForm").onsubmit = async (event) => {
 // =====================================================================
 
 let files = [];          // every file on the device: { path, size }
+let deviceFolders = [];  // every folder on the device, empty ones too
+let incoming;            // where other apps' designs go; undefined if the firmware can't store one
 let filesLoaded = false; // false until the list has arrived, and again after an error
 let selected = null;     // the file shown in the preview panel
 const downloads = {};    // "path|size" -> { buffer, design, image }, so each file downloads once
@@ -2480,18 +2542,20 @@ const ICONS = {
 };
 
 /** Groups files by folder: { path, folders: Map(name -> node), files: [] }. */
-function buildTree(fileList) {
+function buildTree(fileList, folderList = []) {
   const root = { path: "", folders: new Map(), files: [] };
-  for (const file of fileList) {
+  const nodeFor = (folder) => {
     let node = root;
-    for (const part of folderOf(file.path).split("/").filter(Boolean)) {
+    for (const part of folder.split("/").filter(Boolean)) {
       if (!node.folders.has(part)) {
         node.folders.set(part, { path: node.path ? node.path + "/" + part : part, folders: new Map(), files: [] });
       }
       node = node.folders.get(part);
     }
-    node.files.push(file);
-  }
+    return node;
+  };
+  folderList.forEach(nodeFor);
+  for (const file of fileList) nodeFor(folderOf(file.path)).files.push(file);
   return root;
 }
 
@@ -2533,15 +2597,29 @@ function folderRow(folder, depth, open) {
   row.innerHTML = ICONS.chevron + ICONS.folder + '<b></b><span class="muted"></span>';
   row.querySelector("b").textContent = fileName(folder.path);
   const totalSize = contents.reduce((sum, file) => sum + file.size, 0);
-  row.querySelector(".muted").textContent =
+  row.querySelector(".muted").textContent = !contents.length ? "Empty" :
     contents.length + (contents.length === 1 ? " design" : " designs") + " · " + formatBytes(totalSize);
+  if (incoming && folder.path.toLowerCase() === incoming.toLowerCase()) {
+    row.querySelector("b").insertAdjacentHTML("afterend", '<span class="badge">Incoming</span>');
+  }
+  if (!contents.length && !folder.folders.size) {
+    row.insertAdjacentHTML("beforeend", '<button class="row-delete">' + ICONS.trash + "</button>");
+    const deleteButton = row.querySelector(".row-delete");
+    deleteButton.title = "Delete " + fileName(folder.path);
+    deleteButton.setAttribute("aria-label", deleteButton.title);
+    deleteButton.onclick = (event) => {
+      event.stopPropagation();
+      deleteFolder(folder.path);
+    };
+  }
   row.onclick = () => setFolderOpen(folder.path, !open);
 
   // The folder's checkbox checks or clears everything inside it.
   const checkedCount = contents.filter((file) => checkedPaths.has(file.path)).length;
-  const box = makeCheckbox("Select everything in " + folder.path, checkedCount === contents.length, (checked) =>
-    setChecked(contents.map((file) => file.path), checked)
+  const box = makeCheckbox("Select everything in " + folder.path, contents.length > 0 && checkedCount === contents.length,
+    (checked) => setChecked(contents.map((file) => file.path), checked)
   );
+  box.disabled = !contents.length;
   box.indeterminate = checkedCount > 0 && checkedCount < contents.length;
   row.prepend(box);
 
@@ -2629,7 +2707,9 @@ function renderList() {
   const shown = files.filter((file) =>
     file.path.toLowerCase().includes(query) && (!showAffected || fileVerdict(file.path) !== "ok"));
   shownFiles = shown;
-  addTreeRows(list, buildTree(shown), 0, query !== "" || showAffected);
+  // Empty folders are left out of a search or a filtered list, which are about designs.
+  const filtering = query !== "" || showAffected;
+  addTreeRows(list, buildTree(shown, filtering ? [] : deviceFolders), 0, filtering);
   list.scrollTop = scrollTop;
 
   if (!shown.length) {
@@ -2698,6 +2778,19 @@ async function deleteFiles(paths) {
   if (failures.length) alert("Some designs could not be deleted:\n" + failures.join("\n"));
 }
 
+/** Removes an empty folder. Nothing is lost, so it doesn't ask first. */
+async function deleteFolder(path) {
+  let failure = "";
+  try {
+    const response = await api("/api/folder?path=" + encodeURIComponent(path), { method: "DELETE" });
+    if (!response.ok) failure = await errorText(response);
+  } catch (error) {
+    failure = "no connection";
+  }
+  await loadFiles();
+  if (failure) alert("Could not delete " + fileName(path) + ": " + failure);
+}
+
 byId("selectAllButton").onclick = selectAllShown;
 byId("selectAllBox").onchange = function () {
   if (this.checked) selectAllShown();
@@ -2714,7 +2807,7 @@ const canDrag = matchMedia("(pointer: fine)");
 
 /** Every folder on the device, including the folders between them ("A", "A/B"). */
 function allFolders() {
-  const folders = new Set();
+  const folders = new Set(deviceFolders);
   for (const file of files) {
     const parts = folderOf(file.path).split("/").filter(Boolean);
     for (let depth = 1; depth <= parts.length; depth++) folders.add(parts.slice(0, depth).join("/"));
@@ -2945,9 +3038,9 @@ function makeDraggable(row, item) {
   if (!canDrag.matches) return;
   row.draggable = true;
   row.ondragstart = (event) => {
-    const checked = item.folder
-      ? files.filter((file) => file.path.startsWith(item.path + "/")).every((file) => checkedPaths.has(file.path))
-      : checkedPaths.has(item.path);
+    const inside = item.folder ? files.filter((file) => file.path.startsWith(item.path + "/")) : [item];
+    // An empty folder is never part of the checked designs.
+    const checked = inside.length > 0 && inside.every((file) => checkedPaths.has(file.path));
     draggedItems = checked && isSelecting() ? moveItems([...checkedPaths]) : [item];
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(DRAG_TYPE, "1");
@@ -2999,6 +3092,123 @@ function makeDropTarget(element, target, label) {
 
 makeDropTarget(byId("listHeader"), "", "Drop to move to the top level");
 makeDropTarget(byId("selectionBar"), "", "Drop to move to the top level");
+
+// =====================================================================
+// New folders, and the folder for incoming designs
+// =====================================================================
+
+const byteLength = (text) => new TextEncoder().encode(text).length;
+
+/** What the machine would make of designs in `folder`; "" if nothing is wrong. */
+function folderWarning(folder) {
+  const verdict = machine ? folderVerdict(machine, folder) : "ok";
+  if (verdict === "ok") return "";
+  return "Your " + machine.vendor + (verdict === "bad" ? " can't find" : " may not find") + " designs in this folder.";
+}
+
+const folderDialog = byId("folderDialog");
+
+/** The path of the folder being typed. */
+function typedFolder() {
+  const parent = byId("folderParent").value;
+  return (parent ? parent + "/" : "") + byId("folderName").value.trim();
+}
+
+function showFolderMessage(text, kind) {
+  byId("folderMessage").className = "dialog-message " + kind;
+  byId("folderMessage").textContent = text;
+}
+
+byId("folderName").oninput = byId("folderParent").onchange = () =>
+  showFolderMessage(byId("folderName").value.trim() ? folderWarning(typedFolder()) : "", "text-warning");
+
+byId("newFolderButton").onclick = () => {
+  if (!getAccessCode()) return showPairing();
+  const parents = byId("folderParent");
+  parents.textContent = "";
+  parents.add(new Option("Top level of the drive", ""));
+  // A design still has to fit inside, so only folders less than three deep take another one.
+  for (const folder of allFolders()) if (folder.split("/").length < 3) parents.add(new Option(folder, folder));
+  byId("folderName").value = "";
+  byId("folderCreate").disabled = false;
+  showFolderMessage("", "muted");
+  folderDialog.showModal();
+  byId("folderName").focus();
+};
+byId("folderCancel").onclick = () => folderDialog.close();
+
+byId("folderForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const name = byId("folderName").value.trim();
+  const path = typedFolder();
+  let problem = !name ? "Type a name." :
+    /^\.|\.$/.test(name) ? "A name can't start or end with a dot." :
+    /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) ? 'A name can\'t use \\ / : * ? " < > or |' :
+    byteLength(path) > 95 ? "That name is too long." : "";
+  if (problem) return showFolderMessage(problem, "text-error");
+  byId("folderCreate").disabled = true;
+  try {
+    const response = await api("/api/folder?path=" + encodeURIComponent(path), { method: "POST" });
+    if (response.status === 401) return folderDialog.close();
+    if (!response.ok) {
+      problem = response.status === 409 ? "There is already a folder with that name." : await errorText(response);
+    }
+  } catch (error) {
+    problem = "No connection to the device.";
+  }
+  byId("folderCreate").disabled = false;
+  if (problem) return showFolderMessage(problem, "text-error");
+  folderDialog.close();
+  // Show the new folder: no search or filter hiding it, and everything above it open.
+  byId("search").value = "";
+  showAffected = false;
+  path.split("/").forEach((part, depth, parts) => collapsedFolders.delete(parts.slice(0, depth + 1).join("/")));
+  localStorage.setItem("ec-collapsed", JSON.stringify([...collapsedFolders]));
+  await loadFiles();
+  [...byId("designList").children].find((row) => row.dataset.path === path)?.scrollIntoView({ block: "nearest" });
+};
+
+const incomingDialog = byId("incomingDialog");
+
+function showIncomingWarning() {
+  setText("incomingWarning", folderWarning(byId("incomingSelect").value));
+}
+
+byId("incomingSelect").onchange = showIncomingWarning;
+byId("incomingButton").onclick = () => {
+  const current = asOnDevice(incoming);
+  const folders = new Set(allFolders().filter((folder) => byteLength(folder) <= 60));
+  if (current) folders.add(current);
+  const menu = byId("incomingSelect");
+  menu.textContent = "";
+  menu.add(new Option("Top level of the drive", ""));
+  for (const folder of [...folders].sort((a, b) => a.localeCompare(b))) menu.add(new Option(folder, folder));
+  menu.value = current;
+  byId("incomingMessage").textContent = "";
+  byId("incomingSave").disabled = false;
+  showIncomingWarning();
+  incomingDialog.showModal();
+};
+byId("incomingCancel").onclick = () => incomingDialog.close();
+
+byId("incomingForm").onsubmit = async (event) => {
+  event.preventDefault();
+  byId("incomingSave").disabled = true;
+  let problem = "";
+  try {
+    const response = await api("/api/incoming?folder=" + encodeURIComponent(byId("incomingSelect").value), { method: "POST" });
+    if (response.ok) {
+      incoming = (await response.json()).incoming;
+      renderList();
+    }
+    if (response.ok || response.status === 401) incomingDialog.close();
+    else problem = await errorText(response);
+  } catch (error) {
+    problem = "No connection to the device.";
+  }
+  byId("incomingSave").disabled = false;
+  byId("incomingMessage").textContent = problem;
+};
 
 // =====================================================================
 // Renaming the device
@@ -3182,6 +3392,9 @@ async function loadFiles() {
     byId("storageBar").style.width = 100 - (data.free / data.total) * 100 + "%";
 
     files = data.files.sort((a, b) => a.path.localeCompare(b.path));
+    deviceFolders = data.folders || [];
+    incoming = data.incoming;
+    byId("incomingButton").classList.toggle("hidden", incoming === undefined);
     filesLoaded = true;
     updateDestinations();
     if (selected && !files.some((file) => file.path === selected.path)) clearSelection();
@@ -3462,7 +3675,8 @@ async function sendFile(file, path, replace, row, status) {
   status.className = "muted";
   status.textContent = "Sending…";
   try {
-    const response = await api("/files?path=" + encodeURIComponent(path) + (replace ? "&replace=1" : ""), {
+    // exact=1: the path is already where Send to says, so the incoming folder doesn't apply.
+    const response = await api("/files?path=" + encodeURIComponent(path) + "&exact=1" + (replace ? "&replace=1" : ""), {
       method: "POST",
       body: file,
       headers: { "Content-Type": "application/octet-stream" },
@@ -3568,9 +3782,7 @@ function updateDestinations() {
   menu.add(new Option("New folder…", "+new"));
   menu.value = chosenDestination;
 
-  const verdict = machine && chosenDestination !== "auto" ? folderVerdict(machine, chosenDestination) : "ok";
-  setText("sendWarning", verdict === "ok" ? "" :
-    "Your " + machine.vendor + (verdict === "bad" ? " can't find" : " may not find") + " designs in this folder.");
+  setText("sendWarning", chosenDestination === "auto" ? "" : folderWarning(chosenDestination));
 }
 
 byId("destination").onchange = function () {
