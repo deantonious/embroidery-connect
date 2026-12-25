@@ -1289,14 +1289,6 @@ footer .spacer {
   letter-spacing: 0.1em;
 }
 
-.pair-panel {
-  padding: 16px;
-}
-
-.pair-form {
-  margin-top: 10px;
-}
-
 /* =====================================================================
    Status text and helpers
    ===================================================================== */
@@ -1385,6 +1377,20 @@ footer .spacer {
   <div class="stat"><small>Uptime</small><b id="uptime">–</b><small id="lastStart"></small></div>
 </div>
 
+<dialog id="pairDialog" aria-labelledby="pairTitle">
+  <form id="pairForm" method="dialog">
+    <h2 id="pairTitle">Pair with this device</h2>
+    <p>Press the button on the device once and the code fills in by itself, or type its 8-digit access code.</p>
+    <p class="muted">A device with a screen shows the code there after you press the button.</p>
+    <label class="name-field"><input id="codeInput" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="8-digit code" aria-label="Access code"></label>
+    <div class="dialog-message text-error" id="pairMessage" role="status"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="pairCancel">Not now</button>
+      <button id="pairButton">Pair</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="renameDialog" aria-labelledby="renameTitle">
   <form id="renameForm" method="dialog">
     <h2 id="renameTitle">Rename device</h2>
@@ -1471,11 +1477,6 @@ footer .spacer {
       <p id="cardText"></p>
       <p class="muted" id="cardAdvice"></p>
       <button class="secondary hidden" id="cardFormatButton">Format card…</button>
-    </div>
-    <div id="pairPanel" class="panel pair-panel hidden">
-      <b>Pair with this device.</b> <span class="muted">Press its button once and the code fills in by itself, or type it.</span>
-      <div class="inline pair-form"><input id="codeInput" type="password" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="8-digit code" aria-label="Access code"><button id="pairButton">Pair</button></div>
-      <div id="pairMessage" class="text-error"></div>
     </div>
     <div class="drop-zone" id="dropZone">
       <button id="uploadButton"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-5 5m5-5 5 5M4 20h16"/></svg>Upload Design</button>
@@ -1867,7 +1868,9 @@ function drawDesign(canvas, design, limit = Infinity) {
 // Talking to the device
 // =====================================================================
 
+const pairDialog = byId("pairDialog");
 let codePoller = null;
+let pairChecks = 0;
 
 /** fetch() with the access code. A 401 means the code is wrong: ask for it again. */
 async function api(path, options = {}) {
@@ -1890,16 +1893,19 @@ async function errorText(response) {
 }
 
 /**
- * Shows the pairing panel. While it is open, the page watches the device's
+ * Opens the pairing dialog. While it is open, the page watches the device's
  * status: pressing the device's button reveals the code there for a moment.
  */
 function showPairing(message) {
-  byId("pairPanel").classList.remove("hidden");
   filesLoaded = false;
   updateMachineNotices();
-  byId("pairMessage").textContent = message || "";
+  // Not redrawn if the prompt is there: closing the dialog gives the focus back to its button.
+  if (!byId("listPairButton")) renderList();
   byId("codeDisplay").classList.add("hidden");
-  byId("listMessage").textContent = "Pair with the device to see its designs.";
+  // A later call without a message must not wipe why the dialog is already open.
+  if (message || !pairDialog.open) byId("pairMessage").textContent = message || "";
+  if (!pairDialog.open) pairDialog.showModal();
+  byId("codeInput").focus();
   if (codePoller) return;
   codePoller = setInterval(async () => {
     try {
@@ -1909,15 +1915,58 @@ function showPairing(message) {
   }, 2000);
 }
 
-function saveCode(code) {
-  localStorage.setItem(CODE_KEY, code);
-  byId("pairPanel").classList.add("hidden");
-  byId("codeInput").value = "";
+/** Stops watching for the code, and drops the answer to a check still on its way. */
+function endPairing() {
   clearInterval(codePoller);
   codePoller = null;
+  pairChecks++;
+  byId("pairButton").disabled = false;
+  byId("codeInput").value = "";
+}
+
+function saveCode(code) {
+  localStorage.setItem(CODE_KEY, code);
+  endPairing();
+  pairDialog.close();
+  byId("designList").innerHTML = '<div class="empty-message muted" id="listMessage">Loading…</div>';
   showCode(false);
   loadFiles();
 }
+
+byId("pairCancel").onclick = () => pairDialog.close();
+pairDialog.addEventListener("close", () => {
+  // The event comes late: the dialog may be open again by now.
+  if (!pairDialog.open) endPairing();
+});
+
+// A typed code is tried on the device before it is stored.
+byId("pairForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const input = byId("codeInput");
+  const message = byId("pairMessage");
+  const code = input.value.trim();
+  if (!/^\d{8}$/.test(code)) {
+    message.textContent = "The code is 8 digits.";
+    input.select();
+    return;
+  }
+  const check = ++pairChecks;
+  byId("pairButton").disabled = true;
+  message.textContent = "";
+  let problem = "";
+  try {
+    // Not api(): a wrong code here is answered in the dialog.
+    const response = await fetch("/api/files", { headers: { "X-Access-Code": code } });
+    if (response.status === 401) problem = "That code isn't right. Check it and try again.";
+  } catch (error) {
+    problem = "Can't reach the device. Try again.";
+  }
+  if (check !== pairChecks || !pairDialog.open) return;
+  if (!problem) return saveCode(code);
+  byId("pairButton").disabled = false;
+  message.textContent = problem;
+  input.select();
+};
 
 function showCode(visible) {
   const code = getAccessCode();
@@ -2571,9 +2620,10 @@ function renderList() {
   const list = byId("designList");
   const scrollTop = list.scrollTop;
   list.textContent = "";
-  list.classList.toggle("selecting", isSelecting());
   thumbnailQueue.length = 0;
   rowFiles.clear();
+  if (!getAccessCode()) return showPairPrompt(list);
+  list.classList.toggle("selecting", isSelecting());
 
   updateMachineNotices(); // also switches the filter off when nothing is affected any more
   const shown = files.filter((file) =>
@@ -2589,6 +2639,18 @@ function renderList() {
     message.textContent = files.length ? "No designs match." : "No designs yet. Upload some above.";
     list.appendChild(message);
   }
+  updateSelectionBar();
+}
+
+/** What the list shows instead of designs until the page has the access code. */
+function showPairPrompt(list) {
+  list.innerHTML = '<div class="empty-message muted" id="listMessage"><p>Pair with the device to see its designs.</p>' +
+    '<button id="listPairButton">Pair with the device</button></div>';
+  byId("listPairButton").onclick = () => showPairing();
+  byId("designCount").textContent = "";
+  list.classList.remove("selecting");
+  checkedPaths.clear();
+  shownFiles = [];
   updateSelectionBar();
 }
 
@@ -3110,6 +3172,7 @@ async function loadFiles() {
   if (!getAccessCode()) return showPairing();
   try {
     const response = await api("/api/files");
+    if (response.status === 401) return; // api() has opened the pairing dialog
     if (!response.ok) return showListError("Could not list files: " + (await errorText(response)));
     const data = await response.json();
 
@@ -3525,15 +3588,6 @@ updateDestinations();
 // =====================================================================
 // Device actions (footer)
 // =====================================================================
-
-byId("pairButton").onclick = () => {
-  const code = byId("codeInput").value.trim();
-  if (!/^\d{8}$/.test(code)) {
-    byId("pairMessage").textContent = "The code is 8 digits.";
-    return;
-  }
-  saveCode(code);
-};
 
 byId("showCodeButton").onclick = () => showCode(byId("codeDisplay").classList.contains("hidden"));
 
