@@ -1,4 +1,4 @@
-# Collaborating
+# Contributing
 
 Thanks for helping with Embroidery Connect. These guidelines keep changes easy to review and safe for the people whose designs live on these devices.
 
