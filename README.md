@@ -32,6 +32,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - [Build and flash](#build-and-flash)
 - [Setup](#setup)
 - [Access code and pairing](#access-code-and-pairing)
+- [Folders](#folders)
 - [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)
 - [Manager page](#manager-page)
 - [Status light](#status-light)
@@ -56,7 +57,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
 - 🧭 **Knows where your machine looks.** Pick your machine on the web page and it warns you about designs in folders the machine may not open, and offers to move them. See [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
-- 🗂️ **Folders.** Make and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page).
+- 🗂️ **Folders.** Make and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page). See [Folders](#folders).
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -184,11 +185,23 @@ Sending files needs an 8-digit access code. It is shown on the setup page and on
 
 If you lost it, press **BOOT** once (a tap under 2 seconds) while the stick is on your Wi-Fi. The light pulses purple for 120 seconds, and pressing again extends the window. Open `http://embroidery-connect.local` in that time and the code fills in by itself; the page also lists it under "Access code" so you can copy it into ZigZag. The window closes shortly after a client sends the correct code.
 
+The web page asks for the code the first time a browser opens it:
+
+<img src="https://github.com/user-attachments/assets/1e93b72d-250d-44d0-b464-da30bcc1d829" width="560" alt="The web page asking to press the device's button or type the 8-digit access code">
+
 Holding 2 seconds starts a white blink; release before 5 seconds to cancel. Holding 5 seconds forgets Wi-Fi.
 
 ## Which folder does my machine read?
 
 Embroidery machines only look for designs in certain folders. Click **Machine** at the bottom of the web page and pick yours: the page then marks designs it may not find, offers to move them and sends new ones to the right place.
+
+<img src="https://github.com/user-attachments/assets/c619dd11-f4b3-45ed-8454-af92d992d6d8" width="720" alt="The web page warning that a Brother can't find 4 designs, with Show and Move them buttons and a red mark on each design">
+
+| Pick your machine | Get warned before moving a design |
+| --- | --- |
+| <img src="https://github.com/user-attachments/assets/86b5ca8a-3e88-4fcd-bf95-84f85b6ca6cd" width="360" alt="The Machine dialog with Innov-is 750E, NV1250D chosen and its folder rule"> | <img src="https://github.com/user-attachments/assets/11766ce0-073b-45f8-969e-cdf7eb276a9a" width="360" alt="The Move to dialog warning that the Brother can't find the design in the Flowers folder"> |
+
+The ⓘ button in the **Move to…** dialog shows your machine's rule. Nothing moves by itself, and a warning never stops you.
 
 | Machines | Where designs go | How sure |
 | --- | --- | --- |
@@ -205,6 +218,20 @@ Embroidery machines only look for designs in certain folders. Click **Machine** 
 | Other Brother, Baby Lock, BERNINA, bernette, Husqvarna Viking, Pfaff, Singer, Ricoma, Tajima, Barudan, Melco | Top level | Advice only: no rule from the maker was found |
 
 If your machine behaves differently, or you know the rule for one marked "advice only", please open an issue with the model and what you saw. This is a guide, not a promise: check your machine's manual. The project is not affiliated with any of these makers.
+
+## Folders
+
+<img src="https://github.com/user-attachments/assets/bff3e087-550a-4ebb-86ec-a098cdc06a2e" width="560" alt="The design list with the Flowers folder marked Incoming and an empty Halloween folder with a delete button">
+
+- **Make a folder** with the folder button beside the search. Drag designs onto a folder, or select them and click **Move to…**.
+- **Delete a folder** with its trash button, which shows when the folder is empty. The device never deletes a folder that has something in it.
+- **Incoming folder**, at the bottom of the page, sets where designs from other apps go when the app names no folder. It has an **Incoming** badge in the list. Uploads from the web page go where **Send to** says instead.
+
+| New folder | Incoming folder |
+| --- | --- |
+| <img src="https://github.com/user-attachments/assets/27eaf61b-14e7-4c49-8814-600d087ffc7e" width="360" alt="The New folder dialog with a name, the folder it goes inside and a warning about the machine"> | <img src="https://github.com/user-attachments/assets/37fa8d49-15e2-43f9-95fe-92b936d55b57" width="360" alt="The dialog that sets the folder for incoming designs, with a warning about the machine"> |
+
+Both warn you when your machine can't find designs there.
 
 ## Connect it to ZigZag Studio
 
