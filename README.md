@@ -239,33 +239,33 @@ ZigZag Studio's "local connection" sends designs straight to the stick over your
 
 1. Choose your machine, open **Send to Machine**, and click **Use a local connection**.
 
-   <img src="docs/zigzag/01-send-to-machine.png" width="420" alt="Send to Machine with the Use a local connection link">
+   <img src="https://github.com/user-attachments/assets/2e921921-d402-418b-b09d-3a3a63cddb2a" width="420" alt="Send to Machine with the Use a local connection link">
 
 2. On the **Wi-Fi** step, click **Next** if the stick is already on your Wi-Fi. If not, do [Setup](#setup) first.
 
-   <img src="docs/zigzag/02-wifi.png" width="420" alt="The Wi-Fi step of Local connection">
+   <img src="https://github.com/user-attachments/assets/bfb4a448-5c14-4920-8d96-52fcf5e5e108" width="420" alt="The Wi-Fi step of Local connection">
 
 3. On the **Address** step, type the stick's IP address (find it in your router's list of devices) or `embroidery-connect.local`, then click **Next**.
 
-   <img src="docs/zigzag/03-address.png" width="420" alt="The Address step with 192.168.1.50 typed">
+   <img src="https://github.com/user-attachments/assets/0b88899a-19b1-41b8-b5f6-48fb759cdb86" width="420" alt="The Address step with 192.168.1.50 typed">
 
 4. On the **Pair device** step, tap **BOOT** once. The light pulses purple and Studio picks up the code by itself.
 
-   <img src="docs/zigzag/04-pair.png" width="420" alt="The Pair device step waiting for the button">
+   <img src="https://github.com/user-attachments/assets/ae662e3b-88b8-43e8-952a-21f29b08c148" width="420" alt="The Pair device step waiting for the button">
 
    Or click **Enter the access code instead**, type the 8-digit code and click **Pair**.
 
-   <img src="docs/zigzag/05-pair-code.png" width="420" alt="Typing the access code instead">
+   <img src="https://github.com/user-attachments/assets/79f0b4b1-5e71-4c6e-88f9-2b8d659e24cc" width="420" alt="Typing the access code instead">
 
 5. The stick now appears as **Local stick · Embroidery Connect** in Send to Machine. A green dot on its icon means the machine is attached (amber: no USB host, grey: offline; hover for the words). Click **Send**. The light goes yellow, orange, then cyan, and flashes green three times when the design is on the machine.
 
-   <img src="docs/zigzag/06-send.png" width="420" alt="Send to Machine with the Local stick row ready">
+   <img src="https://github.com/user-attachments/assets/44a7b908-fd4f-4e7d-bc82-ad7cc0f3ca4e" width="420" alt="Send to Machine with the Local stick row ready">
 
-   <img src="docs/zigzag/07-sent.png" width="420" alt="The same row after the design was sent">
+   <img src="https://github.com/user-attachments/assets/979ca381-8d2b-4db2-978c-17abab19ee47" width="420" alt="The same row after the design was sent">
 
 6. To rename a stick, assign it to another machine, list or delete its files (**Files…**), or remove it (**Remove…**), open **Settings**, then **Local Connection**. Listing files briefly removes the drive from the machine.
 
-   <img src="docs/zigzag/08-local-connection.png" width="420" alt="The Local Connection page in Settings">
+   <img src="https://github.com/user-attachments/assets/bd4440f5-1f07-4042-9f18-11467308cff6" width="420" alt="The Local Connection page in Settings">
 
 The incoming folder doesn't apply to `.jef` files sent from Studio: Studio puts them in `EMB/Embf` itself.
 
@@ -275,15 +275,15 @@ The incoming folder doesn't apply to `.jef` files sent from Studio: Studio puts 
 
 1. **Add a stick.** Click **Add stick**, type its address (`192.168.1.50` or `embroidery-connect.local`) and click **Check**. Then click **Pair with the stick's button** and tap **BOOT** once (the light pulses purple), or type the 8-digit access code.
 
-   <img src="docs/manager/01-pair.png" width="560" alt="Adding a stick: found, waiting for the button press">
+   <img src="https://github.com/user-attachments/assets/90eee68f-4135-49f0-8f5d-0350846f2cb5" width="560" alt="Adding a stick: found, waiting for the button press">
 
 2. **Send designs.** Pick the stick under **Send to**, then drop files on the box or click it to choose. Each file shows its progress and where it went: `.jef` files go to `EMB/Embf/`, others to the root (or to the incoming folder, if you set one), and a name already on the stick gets `-2`, `-3`... The stick card shows whether it is online and whether a machine is attached.
 
-   <img src="docs/manager/02-send.png" width="560" alt="Three designs sent, one renamed to tulip-2.pes">
+   <img src="https://github.com/user-attachments/assets/72426be2-91da-44d4-9166-1749c14814b1" width="560" alt="Three designs sent, one renamed to tulip-2.pes">
 
 3. **Manage files.** **Files…** lists what is on the stick with sizes and free space. Tick files and click **Delete selected**.
 
-   <img src="docs/manager/03-files.png" width="560" alt="The files on a stick, one selected for deletion">
+   <img src="https://github.com/user-attachments/assets/0734530d-864b-4eeb-bcb1-50b30a3fdee8" width="560" alt="The files on a stick, one selected for deletion">
 
 Sticks and their access codes are saved in your browser's local storage on that computer. **Remove** forgets a stick.
 
