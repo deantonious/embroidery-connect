@@ -56,6 +56,8 @@
 #define MAX_STALLS        20
 #define PREVIEW_BUDGET_MS 1500
 #define MAX_LIST          500
+#define MAX_FOLDER_LIST   200
+#define INCOMING_MAX      60 // leaves room for a file name within REL_MAX
 #define MAX_DEPTH         3
 #define LIST_CAP_LIMIT    (160u * 1024u)
 #define TEMP_FILE         STORAGE_MOUNT "/.ec-upload.tmp"
@@ -68,6 +70,7 @@ static const char *TAG = "http_api";
 
 static char s_code[CODE_LEN + 1];
 static char s_machine[MACHINE_MAX + 1]; // the page knows what the id stands for
+static char s_incoming[INCOMING_MAX + 1]; // where uploads that name no folder go; "" for the top level
 static bool s_temp_checked;
 static atomic_llong s_pairing_end_us;
 
@@ -151,20 +154,21 @@ static void load_machine(void)
     nvs_close(h);
 }
 
-static esp_err_t save_machine(const char *id)
+// Stores a setting and, only if that worked, the copy in use.
+static esp_err_t save_setting(const char *key, const char *value, char *kept, size_t cap)
 {
     nvs_handle_t h;
     esp_err_t err = nvs_open("http", NVS_READWRITE, &h);
     if (err != ESP_OK) {
         return err;
     }
-    err = nvs_set_str(h, "machine", id);
+    err = nvs_set_str(h, key, value);
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
     if (err == ESP_OK) {
-        strlcpy(s_machine, id, sizeof(s_machine));
+        strlcpy(kept, value, cap);
     }
     return err;
 }
@@ -445,7 +449,46 @@ static bool path_is_valid(const char *p)
     return rel_path_is_valid(p, true);
 }
 
-static bool parse_query(httpd_req_t *req, char *rel, size_t rel_cap, bool *replace)
+static int count_components(const char *p)
+{
+    int n = 1;
+    for (; *p; p++) {
+        n += *p == '/';
+    }
+    return n;
+}
+
+// A folder a design can still go into.
+static bool folder_is_valid(const char *p)
+{
+    return rel_path_is_valid(p, false) && count_components(p) < MAX_COMPONENTS;
+}
+
+static bool incoming_is_valid(const char *p)
+{
+    return !p[0] || (strlen(p) <= INCOMING_MAX && folder_is_valid(p));
+}
+
+static void load_incoming(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("http", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    size_t size = sizeof(s_incoming);
+    if (nvs_get_str(h, "incoming", s_incoming, &size) != ESP_OK || !incoming_is_valid(s_incoming)) {
+        s_incoming[0] = 0;
+    }
+    nvs_close(h);
+}
+
+static bool query_flag(const char *query, const char *key)
+{
+    char val[8];
+    return httpd_query_key_value(query, key, val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0;
+}
+
+static bool parse_query(httpd_req_t *req, char *rel, size_t rel_cap, bool *replace, bool *exact)
 {
     size_t qlen = httpd_req_get_url_query_len(req);
     if (qlen == 0 || qlen >= QUERY_BUF) {
@@ -463,8 +506,10 @@ static bool parse_query(httpd_req_t *req, char *rel, size_t rel_cap, bool *repla
         return false;
     }
     if (replace) {
-        char val[8];
-        *replace = httpd_query_key_value(query, "replace", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0;
+        *replace = query_flag(query, "replace");
+    }
+    if (exact) {
+        *exact = query_flag(query, "exact");
     }
     return true;
 }
@@ -746,8 +791,8 @@ static esp_err_t upload_handler(httpd_req_t *req)
 
     size_t len = req->content_len;
     char rel[REL_MAX + 1];
-    bool replace = false;
-    if (!parse_query(req, rel, sizeof(rel), &replace)) {
+    bool replace = false, exact = false;
+    if (!parse_query(req, rel, sizeof(rel), &replace, &exact)) {
         if (len > 0 && len <= MAX_UPLOAD) {
             drain_body(req, 0);
             return send_error(req, "400 Bad Request", "invalid path");
@@ -759,6 +804,15 @@ static esp_err_t upload_handler(httpd_req_t *req)
     }
     if (len > MAX_UPLOAD) {
         return reject_and_close(req, "413 Payload Too Large", "file too large");
+    }
+    // A sender that names no folder gets the incoming one, unless it says the path is meant as it is.
+    if (!exact && s_incoming[0] && !strchr(rel, '/')) {
+        char joined[REL_MAX + 1];
+        if (snprintf(joined, sizeof(joined), "%s/%s", s_incoming, rel) >= (int)sizeof(joined)) {
+            drain_body(req, 0);
+            return send_error(req, "400 Bad Request", "file name too long for the incoming folder");
+        }
+        strcpy(rel, joined);
     }
 
     if (!storage_ok()) {
@@ -816,7 +870,7 @@ static esp_err_t delete_handler(httpd_req_t *req)
         return reject_and_close(req, "401 Unauthorized", "access code required");
     }
     char rel[REL_MAX + 1];
-    if (!parse_query(req, rel, sizeof(rel), NULL)) {
+    if (!parse_query(req, rel, sizeof(rel), NULL, NULL)) {
         return send_error(req, "400 Bad Request", "invalid path");
     }
 
@@ -856,7 +910,7 @@ static esp_err_t download_handler(httpd_req_t *req)
         return reject_and_close(req, "401 Unauthorized", "access code required");
     }
     char rel[REL_MAX + 1];
-    if (!parse_query(req, rel, sizeof(rel), NULL)) {
+    if (!parse_query(req, rel, sizeof(rel), NULL, NULL)) {
         return send_error(req, "400 Bad Request", "invalid path");
     }
     if (drive_take(false) != ESP_OK) {
@@ -953,7 +1007,7 @@ static void list_append_escaped(listing_t *l, const char *s)
     l->buf[l->len] = 0;
 }
 
-static void list_walk(listing_t *l, char *path, int depth)
+static void list_walk(listing_t *l, listing_t *folders, char *path, int depth)
 {
     DIR *d = opendir(path);
     if (!d) {
@@ -961,7 +1015,9 @@ static void list_walk(listing_t *l, char *path, int depth)
     }
     size_t base = strlen(path);
     struct dirent *e;
-    while (l->count < MAX_LIST && !l->oom && (e = readdir(d)) != NULL) {
+    // Carries on when the files are full, as there may still be folders to find.
+    while (!l->oom && !folders->oom && (l->count < MAX_LIST || folders->count < MAX_FOLDER_LIST) &&
+           (e = readdir(d)) != NULL) {
         if (e->d_name[0] == '.' || (depth == 0 && device_info_is_path(e->d_name))) {
             continue;
         }
@@ -973,9 +1029,16 @@ static void list_walk(listing_t *l, char *path, int depth)
         memcpy(path + base + 1, e->d_name, n + 1);
         if (e->d_type == DT_DIR) {
             if (depth < MAX_DEPTH && strcasecmp(e->d_name, "System Volume Information") != 0) {
-                list_walk(l, path, depth + 1);
+                if (folders->count >= MAX_FOLDER_LIST) {
+                    folders->truncated = true;
+                } else {
+                    list_append(folders, folders->count++ ? ",\"" : "\"");
+                    list_append_escaped(folders, path + strlen(STORAGE_MOUNT) + 1);
+                    list_append(folders, "\"");
+                }
+                list_walk(l, folders, path, depth + 1);
             }
-        } else {
+        } else if (l->count < MAX_LIST) {
             struct stat st;
             if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
                 char size[40];
@@ -1007,7 +1070,7 @@ static esp_err_t files_handler(httpd_req_t *req)
     }
 
     drop_stale_temp();
-    listing_t l = {0};
+    listing_t l = {0}, folders = {0};
     uint64_t total = 0, avail = 0;
     bool ok = storage_space(&total, &avail) == ESP_OK;
     if (ok) {
@@ -1016,28 +1079,42 @@ static esp_err_t files_handler(httpd_req_t *req)
         list_append(&l, head);
         char path[PATH_BUF];
         snprintf(path, sizeof(path), "%s", STORAGE_MOUNT);
-        list_walk(&l, path, 0);
-        list_append(&l, l.truncated ? "],\"truncated\":true}" : "],\"truncated\":false}");
+        list_walk(&l, &folders, path, 0);
+        list_append(&l, l.truncated || folders.truncated ? "],\"truncated\":true" : "],\"truncated\":false");
+        list_append(&l, ",\"folders\":[");
+        if (folders.buf) {
+            list_append(&l, folders.buf);
+        }
+        list_append(&l, "],\"incoming\":\"");
+        list_append_escaped(&l, s_incoming);
+        list_append(&l, "\"}");
     }
     drive_give(false, NULL);
 
     esp_err_t err;
-    if (!ok || l.oom) {
+    if (!ok || l.oom || folders.oom) {
         err = send_error(req, "500 Internal Server Error", "could not list files");
     } else {
         err = send_json(req, "200 OK", l.buf);
     }
     free(l.buf);
+    free(folders.buf);
     return err;
 }
 
-static int count_components(const char *p)
+// Answers {"<key>":"<value>"}.
+static esp_err_t send_string(httpd_req_t *req, const char *status, const char *key, const char *value)
 {
-    int n = 1;
-    for (; *p; p++) {
-        n += *p == '/';
-    }
-    return n;
+    listing_t body = {0};
+    list_append(&body, "{\"");
+    list_append(&body, key);
+    list_append(&body, "\":\"");
+    list_append_escaped(&body, value);
+    list_append(&body, "\"}");
+    esp_err_t err = body.oom ? send_error(req, "500 Internal Server Error", "out of memory")
+                             : send_json(req, status, body.buf);
+    free(body.buf);
+    return err;
 }
 
 // Finds how far below `path` the deepest entry sits and how long its path is past `path`,
@@ -1095,8 +1172,7 @@ static __attribute__((noinline)) bool parse_move_query(httpd_req_t *req, char *f
         !query_path(query, "from", from, cap) || !query_path(query, "to", to, cap)) {
         return false;
     }
-    char val[8];
-    *replace = httpd_query_key_value(query, "replace", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0;
+    *replace = query_flag(query, "replace");
     return true;
 }
 
@@ -1125,6 +1201,20 @@ static bool move_over_file(const char *src, const char *dst)
         ESP_LOGW(TAG, "could not flush after moving to %s", dst);
     }
     return good;
+}
+
+// Keeps the incoming folder on the folder it named when that one, or one above it, is moved.
+static void follow_incoming(const char *from, const char *to)
+{
+    size_t n = strlen(from);
+    if (strncasecmp(s_incoming, from, n) != 0 || (s_incoming[n] != 0 && s_incoming[n] != '/')) {
+        return;
+    }
+    char moved[REL_MAX + INCOMING_MAX + 1];
+    snprintf(moved, sizeof(moved), "%s%s", to, s_incoming + n);
+    if (save_setting("incoming", incoming_is_valid(moved) ? moved : "", s_incoming, sizeof(s_incoming)) != ESP_OK) {
+        ESP_LOGW(TAG, "could not save the moved incoming folder");
+    }
 }
 
 // POST /api/move?from=<path>&to=<path>[&replace=1]: moves or renames a design or a folder. FAT
@@ -1200,14 +1290,129 @@ static esp_err_t move_handler(httpd_req_t *req)
     if (result != 200) {
         return send_error(req, result == 404 ? "404 Not Found" : status_line(result), msg);
     }
-    listing_t body = {0};
-    list_append(&body, "{\"path\":\"");
-    list_append_escaped(&body, to);
-    list_append(&body, "\"}");
-    esp_err_t err = body.oom ? send_error(req, "500 Internal Server Error", "out of memory")
-                             : send_json(req, "200 OK", body.buf);
-    free(body.buf);
-    return err;
+    if (S_ISDIR(src_st.st_mode)) {
+        follow_incoming(from, to);
+    }
+    return send_string(req, "200 OK", "path", to);
+}
+
+static bool parse_folder_query(httpd_req_t *req, char *rel)
+{
+    char query[QUERY_BUF];
+    return httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+           query_path(query, "path", rel, REL_MAX + 1) && folder_is_valid(rel);
+}
+
+// POST /api/folder?path=<path>: makes an empty folder, and any folders missing above it.
+static esp_err_t folder_create_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char rel[REL_MAX + 1];
+    if (!parse_folder_query(req, rel)) {
+        return send_error(req, "400 Bad Request", "invalid path");
+    }
+    drain_body(req, 0);
+    if (drive_take(true) != ESP_OK) {
+        return send_drive_unavailable(req);
+    }
+    char full[PATH_BUF];
+    snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
+    struct stat st;
+    int result = 409;
+    if (stat(full, &st) != 0) {
+        bool made = make_parents(full) && mkdir(full, 0775) == 0;
+        // Flushed even after a failure, which may have left some of the folders made.
+        result = storage_flush() == ESP_OK && made ? 201 : 500;
+    }
+    drive_give(result != 409, NULL);
+    if (result == 409) {
+        return send_error(req, "409 Conflict", "already exists");
+    }
+    status_led_flash_result(result == 201);
+    if (result != 201) {
+        return send_error(req, "500 Internal Server Error", "storage error");
+    }
+    return send_string(req, "201 Created", "path", rel);
+}
+
+static bool folder_is_empty(const char *full)
+{
+    DIR *d = opendir(full);
+    if (!d) {
+        return false;
+    }
+    struct dirent *e;
+    bool empty = true;
+    while (empty && (e = readdir(d)) != NULL) {
+        empty = strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0;
+    }
+    closedir(d);
+    return empty;
+}
+
+// DELETE /api/folder?path=<path>: removes an empty folder, never anything inside one.
+static esp_err_t folder_delete_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char rel[REL_MAX + 1];
+    if (!parse_folder_query(req, rel)) {
+        return send_error(req, "400 Bad Request", "invalid path");
+    }
+    if (drive_take(true) != ESP_OK) {
+        return send_drive_unavailable(req);
+    }
+    char full[PATH_BUF];
+    snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
+    struct stat st;
+    int result;
+    // rmdir here is FatFs's unlink, which would delete a file too.
+    if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        result = 404;
+    } else if (!folder_is_empty(full)) {
+        result = 409;
+    } else if (rmdir(full) != 0 || storage_flush() != ESP_OK) {
+        result = 500;
+    } else {
+        result = 204;
+    }
+    bool changed = result == 204 || result == 500;
+    drive_give(changed, NULL);
+    if (changed) {
+        status_led_flash_result(result == 204);
+    }
+    if (result == 404) {
+        return send_error(req, "404 Not Found", "no such folder");
+    }
+    if (result == 409) {
+        return send_error(req, "409 Conflict", "folder is not empty");
+    }
+    if (result == 500) {
+        return send_error(req, "500 Internal Server Error", "storage error");
+    }
+    return send_no_content(req);
+}
+
+// POST /api/incoming?folder=<path>: where uploads that name no folder go. Empty clears it.
+static esp_err_t incoming_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char query[QUERY_BUF], enc[QUERY_BUF], folder[REL_MAX + 1];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "folder", enc, sizeof(enc)) != ESP_OK ||
+        !url_decode(enc, folder, sizeof(folder)) || !incoming_is_valid(folder)) {
+        return send_error(req, "400 Bad Request", "invalid folder");
+    }
+    drain_body(req, 0);
+    if (save_setting("incoming", folder, s_incoming, sizeof(s_incoming)) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "could not save the folder");
+    }
+    return send_string(req, "200 OK", "incoming", s_incoming);
 }
 
 static esp_err_t rescan_handler(httpd_req_t *req)
@@ -1293,7 +1498,7 @@ static esp_err_t machine_handler(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "id must be up to 32 of a-z, 0-9 and -");
     }
     drain_body(req, 0);
-    if (save_machine(id) != ESP_OK) {
+    if (save_setting("machine", id, s_machine, sizeof(s_machine)) != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "could not save the machine");
     }
     char body[64];
@@ -1517,11 +1722,12 @@ esp_err_t http_api_start(void)
 {
     load_or_create_code();
     load_machine();
+    load_incoming();
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 32; // ours, the setup page's and the development routes
+    cfg.max_uri_handlers = 40; // ours, the setup page's and the development routes
     cfg.lru_purge_enable = true;
     // With a weak signal a transfer can go quiet for longer than the default 5 s and still recover.
     cfg.send_wait_timeout = 15;
@@ -1549,6 +1755,9 @@ esp_err_t http_api_start(void)
         {.uri = "/api/move",        .method = HTTP_POST,   .handler = move_handler},
         {.uri = "/api/display",     .method = HTTP_POST,   .handler = display_handler},
         {.uri = "/api/machine",     .method = HTTP_POST,   .handler = machine_handler},
+        {.uri = "/api/folder",      .method = HTTP_POST,   .handler = folder_create_handler},
+        {.uri = "/api/folder",      .method = HTTP_DELETE, .handler = folder_delete_handler},
+        {.uri = "/api/incoming",    .method = HTTP_POST,   .handler = incoming_handler},
         {.uri = "/api/*",           .method = HTTP_OPTIONS, .handler = preflight_handler},
         {.uri = "/files",           .method = HTTP_OPTIONS, .handler = preflight_handler},
     };

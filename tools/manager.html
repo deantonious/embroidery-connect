@@ -322,8 +322,13 @@ function upload(stick, path, file, onProgress) {
     x.setRequestHeader("X-Access-Code", stick.code);
     x.timeout = 10 * 60 * 1000;
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
-    x.onload = () => resolve(x.status);
-    x.onerror = x.ontimeout = x.onabort = () => resolve(0);
+    x.onload = () => {
+      // The stick may file a design elsewhere (its incoming folder), and says where.
+      let stored = path;
+      try { stored = JSON.parse(x.responseText).path || path; } catch { /* older firmware */ }
+      resolve({ status: x.status, path: stored });
+    };
+    x.onerror = x.ontimeout = x.onabort = () => resolve({ status: 0 });
     x.send(file);
   });
 }
@@ -360,9 +365,9 @@ async function pump() {
   let it;
   while ((it = queue.find((q) => q.state === "wait"))) {
     it.state = "run"; it.pct = 0; paint(it);
-    let n = 1, path = it.path, status;
+    let n = 1, path = it.path, status, stored;
     for (;;) {
-      status = await upload(it.stick, path, it.file, (p) => { it.pct = p; paint(it); });
+      ({ status, path: stored } = await upload(it.stick, path, it.file, (p) => { it.pct = p; paint(it); }));
       if (status !== 409) break;
       n++;
       if (n > 9) break;
@@ -370,7 +375,7 @@ async function pump() {
       if (!path) break;
       it.pathEl.textContent = " \u2192 " + path;
     }
-    if (status === 201) { it.state = "done"; it.path = path; batchOk = true; }
+    if (status === 201) { it.state = "done"; it.path = stored; batchOk = true; }
     else { it.state = "error"; it.msg = status === 409 ? '\u201c' + it.file.name + '\u201d already on the stick' : sendError(status, it.stick.host); }
     paint(it);
   }

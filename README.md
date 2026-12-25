@@ -56,6 +56,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
 - 🧭 **Knows where your machine looks.** Pick your machine on the web page and it warns you about designs in folders the machine may not open, and offers to move them. See [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
+- 🗂️ **Folders.** Make and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page).
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -239,6 +240,8 @@ ZigZag Studio's "local connection" sends designs straight to the stick over your
 
    <img src="docs/zigzag/08-local-connection.png" width="420" alt="The Local Connection page in Settings">
 
+The incoming folder doesn't apply to `.jef` files sent from Studio: Studio puts them in `EMB/Embf` itself.
+
 ## Manager page
 
 [`tools/manager.html`](tools/manager.html) is a small app in a single file for sending designs to one or more sticks and managing their files, without ZigZag Studio. Download it and double-click it: no install, no internet, no account. It needs firmware from this repo with CORS support (see below).
@@ -247,7 +250,7 @@ ZigZag Studio's "local connection" sends designs straight to the stick over your
 
    <img src="docs/manager/01-pair.png" width="560" alt="Adding a stick: found, waiting for the button press">
 
-2. **Send designs.** Pick the stick under **Send to**, then drop files on the box or click it to choose. Each file shows its progress and where it went: `.jef` files go to `EMB/Embf/`, others to the root, and a name already on the stick gets `-2`, `-3`... The stick card shows whether it is online and whether a machine is attached.
+2. **Send designs.** Pick the stick under **Send to**, then drop files on the box or click it to choose. Each file shows its progress and where it went: `.jef` files go to `EMB/Embf/`, others to the root (or to the incoming folder, if you set one), and a name already on the stick gets `-2`, `-3`... The stick card shows whether it is online and whether a machine is attached.
 
    <img src="docs/manager/02-send.png" width="560" alt="Three designs sent, one renamed to tulip-2.pes">
 
@@ -391,11 +394,14 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | Route | Auth | Purpose | Main responses |
 | --- | --- | --- | --- |
 | `GET /api/status` | no | Board, storage, network and reset info | 200 |
-| `GET /api/files` | yes | List files and free space (up to 500 entries, 3 levels deep) | 200, 500, 503 |
+| `GET /api/files` | yes | List files and free space (up to 500 entries, 3 levels deep), plus `folders` (up to 200, empty ones too, 3 levels deep) and `incoming` (the folder set with `/api/incoming`, empty when not set). `truncated` is `true` when either list was cut | 200, 500, 503 |
 | `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 503 |
-| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
+| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite. A path with no folder goes into the incoming folder when one is set, unless you add `&exact=1`. Answers `{"path":"...","size":n}` with the path the file was stored at | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
 | `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
 | `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 503, 500 |
+| `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 503, 500 |
+| `DELETE /api/folder?path=` | yes | Delete an empty folder; nothing inside a folder is ever deleted (409) | 204, 400, 401, 404, 409, 503, 500 |
+| `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 500 |
 | `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
 | `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
 | `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |
@@ -414,6 +420,8 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 curl -H "X-Access-Code: 12345678" --data-binary @poppy.jef \
   "http://embroidery-connect.local/files?path=EMB/Embf/poppy.jef"
 ```
+
+If you set an incoming folder on the web page, a path with no folder such as `path=poppy.pes` is stored there; a path that has a folder is always kept as it is.
 
 | Rule | What happens otherwise |
 | --- | --- |
