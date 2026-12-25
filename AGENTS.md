@@ -77,6 +77,7 @@ Flashing needs download mode, which only a person can do: hold BOOT while pluggi
 - **Board differences live in `board.h`, Kconfig and `boards/`.** Don't scatter `#if CONFIG_BOARD_*` through the code when a `BOARD_*` macro would do.
 - **Wording.** User-facing text says "device", not "stick" (the README still uses "stick" in places; don't mass-rename it unasked).
 - **Comments** explain why, not what. Match the existing C style: 4-space indent, `snake_case`, module prefixes (`storage_`, `wifi_prov_`, `http_api_`, `status_led_`), `ESP_LOG*` with a file-level `TAG`.
+- **Machines and their folders.** The list of machines and folder rules lives in `MACHINES` in `main/web/index.html`; the device only stores the id, so ids must stay stable, and a rule needs a source (linked in the README) before it may say "can't".
 
 ## Checking your work
 

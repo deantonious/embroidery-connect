@@ -34,6 +34,7 @@
 #include "wifi_prov.h"
 
 #define CODE_LEN          8
+#define MACHINE_MAX       32
 #define PAIRING_OPEN_US   (120LL * 1000000LL)
 #define PAIRING_LINGER_US (2LL * 1000000LL)
 #define REL_MAX           95
@@ -66,6 +67,7 @@ extern const char index_html_end[] asm("_binary_index_html_end");
 static const char *TAG = "http_api";
 
 static char s_code[CODE_LEN + 1];
+static char s_machine[MACHINE_MAX + 1]; // the page knows what the id stands for
 static bool s_temp_checked;
 static atomic_llong s_pairing_end_us;
 
@@ -127,6 +129,44 @@ static void load_or_create_code(void)
         ESP_LOGW(TAG, "could not store the access code");
     }
     nvs_close(h);
+}
+
+// Empty (not set) or an id of a-z, 0-9 and -, which is also safe to put into JSON as it is.
+static bool machine_is_valid(const char *s)
+{
+    size_t len = strlen(s);
+    return len <= MACHINE_MAX && strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == len;
+}
+
+static void load_machine(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("http", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    size_t size = sizeof(s_machine);
+    if (nvs_get_str(h, "machine", s_machine, &size) != ESP_OK || !machine_is_valid(s_machine)) {
+        s_machine[0] = 0;
+    }
+    nvs_close(h);
+}
+
+static esp_err_t save_machine(const char *id)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("http", NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_str(h, "machine", id);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (err == ESP_OK) {
+        strlcpy(s_machine, id, sizeof(s_machine));
+    }
+    return err;
 }
 
 const char *http_api_access_code(void)
@@ -1241,6 +1281,26 @@ static esp_err_t display_handler(httpd_req_t *req)
     return send_json(req, "200 OK", body);
 }
 
+// POST /api/machine?id=<id>: remembers which machine the device is plugged into. An empty id clears it.
+static esp_err_t machine_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char query[QUERY_BUF], id[MACHINE_MAX + 2] = "";
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "id", id, sizeof(id)) != ESP_OK || !machine_is_valid(id)) {
+        return send_error(req, "400 Bad Request", "id must be up to 32 of a-z, 0-9 and -");
+    }
+    drain_body(req, 0);
+    if (save_machine(id) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "could not save the machine");
+    }
+    char body[64];
+    snprintf(body, sizeof(body), "{\"machine\":\"%s\"}", s_machine);
+    return send_json(req, "200 OK", body);
+}
+
 // The confirm parameter, from the query or the body; an empty string if there is none.
 static void read_confirm(httpd_req_t *req, char *val, size_t cap)
 {
@@ -1354,16 +1414,16 @@ static esp_err_t status_handler(httpd_req_t *req)
     char ip[40] = "";
     wifi_prov_ip(ip, sizeof(ip));
     bool pairing = http_api_pairing_open();
-    char body[768];
+    char body[896];
     int n = snprintf(body, sizeof(body),
                      "{\"board\":\"%s\",\"storage\":\"%s\",\"ip\":\"%s\",\"name\":\"%s\",\"hostname\":\"%s\","
-                     "\"usbHost\":%s,\"busy\":%s,\"storageOk\":%s,\"uptime\":%lld,\"reset\":\"%s\",\"net\":\"%s\"",
+                     "\"usbHost\":%s,\"busy\":%s,\"storageOk\":%s,\"uptime\":%lld,\"reset\":\"%s\",\"net\":\"%s\",\"machine\":\"%s\"",
                      BOARD_NAME, storage_backend_name(), ip, CONFIG_EC_DISPLAY_NAME, wifi_prov_hostname(),
                      storage_usb_host_connected() ? "true" : "false",
                      storage_is_local() ? "true" : "false",
                      storage_ok() ? "true" : "false",
                      (long long)(esp_timer_get_time() / 1000000), reset_reason_name(),
-                     net == NET_SETUP_AP ? "setup" : net == NET_CONNECTING ? "connecting" : "online");
+                     net == NET_SETUP_AP ? "setup" : net == NET_CONNECTING ? "connecting" : "online", s_machine);
     if (n > 0 && (size_t)n < sizeof(body)) {
         n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"pairing\":%s,\"fs\":\"%s\",\"formatRecommended\":%s",
                        pairing ? "true" : "false", storage_fat_type(), storage_format_recommended() ? "true" : "false");
@@ -1456,11 +1516,12 @@ static esp_err_t session_open(httpd_handle_t server, int fd)
 esp_err_t http_api_start(void)
 {
     load_or_create_code();
+    load_machine();
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_uri_handlers = 28;
+    cfg.max_uri_handlers = 32; // ours, the setup page's and the development routes
     cfg.lru_purge_enable = true;
     // With a weak signal a transfer can go quiet for longer than the default 5 s and still recover.
     cfg.send_wait_timeout = 15;
@@ -1487,6 +1548,7 @@ esp_err_t http_api_start(void)
         {.uri = "/api/hostname",    .method = HTTP_POST,   .handler = hostname_handler},
         {.uri = "/api/move",        .method = HTTP_POST,   .handler = move_handler},
         {.uri = "/api/display",     .method = HTTP_POST,   .handler = display_handler},
+        {.uri = "/api/machine",     .method = HTTP_POST,   .handler = machine_handler},
         {.uri = "/api/*",           .method = HTTP_OPTIONS, .handler = preflight_handler},
         {.uri = "/files",           .method = HTTP_OPTIONS, .handler = preflight_handler},
     };
