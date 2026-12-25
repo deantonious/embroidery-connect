@@ -2851,6 +2851,17 @@ function commonFolder(items) {
   return parents.size === 1 ? [...parents][0] : null;
 }
 
+/**
+ * A folder that is already in the target can't move there, so what was checked
+ * moves out of it: each design inside it, on its own.
+ */
+function itemsForTarget(items, target) {
+  return items.flatMap((item) => item.folder && folderOf(item.path) === target
+    ? files.filter((file) => file.path.startsWith(item.path + "/"))
+      .map((file) => ({ path: file.path, folder: false, count: 1 }))
+    : [item]);
+}
+
 /** A folder can't go into itself or anywhere below itself. */
 function canMoveInto(items, target) {
   return items.every((item) => !item.folder || (target !== item.path && !target.startsWith(item.path + "/")));
@@ -2929,7 +2940,11 @@ function folderOption(path, depth, note) {
 function renderFolderPicker() {
   const picker = byId("folderPicker");
   const scrollTop = picker.scrollTop;
-  const current = commonFolder(movingItems);
+  const items = moveTarget === null ? movingItems : itemsForTarget(movingItems, moveTarget);
+  // A lone folder item means the designs inside it were checked, so they are in it.
+  const current = movingItems.length === 1 && movingItems[0].folder ? movingItems[0].path
+    : movingItems.some((item) => item.folder) ? null : commonFolder(movingItems);
+  byId("moveTitle").textContent = "Move " + describeItems(items) + " to…";
   const folders = [...new Set([...allFolders(), ...newFolders])].sort((a, b) => a.localeCompare(b));
   picker.textContent = "";
   picker.appendChild(folderOption("", 0, current === "" ? "current" : ""));
@@ -2951,9 +2966,9 @@ function renderFolderPicker() {
   picker.appendChild(add);
   picker.scrollTop = scrollTop;
 
-  const unchanged = moveTarget === null || moveTarget === current;
+  const unchanged = moveTarget === null || items.every((item) => folderOf(item.path) === moveTarget);
   byId("moveConfirm").disabled = unchanged;
-  const warning = moveTarget === null ? "" : moveWarning(movingItems, moveTarget);
+  const warning = moveTarget === null ? "" : moveWarning(items, moveTarget);
   byId("moveMessage").className = "dialog-message " + (warning ? "text-warning" : "muted");
   byId("moveMessage").textContent = moveTarget === null ? "Pick a folder." : warning;
 }
@@ -3004,7 +3019,6 @@ function openMoveDialog(items, target) {
     newFolders = parts.map((part, depth) => parts.slice(0, depth + 1).join("/"));
   }
   updateMoveHelp();
-  byId("moveTitle").textContent = "Move " + describeItems(items) + " to…";
   renderFolderPicker();
   showMoveHelp(false);
   moveDialog.showModal();
@@ -3025,13 +3039,14 @@ byId("moveForm").onsubmit = (event) => {
   event.preventDefault();
   if (moveTarget === null) return;
   moveDialog.close();
-  moveInto(movingItems, moveTarget);
+  moveInto(itemsForTarget(movingItems, moveTarget), moveTarget);
 };
 
 // --- Dragging onto a folder (mouse and trackpad only) -----------------
 
 const DRAG_TYPE = "application/x-ec-move";
 let draggedItems = [];
+let draggedByFile = false;    // a folder dragged by its own row is never emptied
 
 /** Makes a list row draggable; a checked row takes every checked design along. */
 function makeDraggable(row, item) {
@@ -3042,6 +3057,7 @@ function makeDraggable(row, item) {
     // An empty folder is never part of the checked designs.
     const checked = inside.length > 0 && inside.every((file) => checkedPaths.has(file.path));
     draggedItems = checked && isSelecting() ? moveItems([...checkedPaths]) : [item];
+    draggedByFile = !item.folder;
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData(DRAG_TYPE, "1");
 
@@ -3061,10 +3077,15 @@ function makeDraggable(row, item) {
   };
   row.ondragend = () => {
     draggedItems = [];
+    draggedByFile = false;
     for (const element of document.querySelectorAll(".dragged, .drop-target")) {
       element.classList.remove("dragged", "drop-target");
     }
   };
+}
+
+function draggedItemsFor(target) {
+  return draggedByFile ? itemsForTarget(draggedItems, target) : draggedItems;
 }
 
 /** Lets designs be dropped on an element to move them into `target`. */
@@ -3072,7 +3093,7 @@ function makeDropTarget(element, target, label) {
   element.dataset.dropLabel = label;
   element.addEventListener("dragover", (event) => {
     if (!event.dataTransfer.types.includes(DRAG_TYPE) || !canMoveInto(draggedItems, target)) return;
-    if (commonFolder(draggedItems) === target) return;
+    if (commonFolder(draggedItemsFor(target)) === target) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     element.classList.add("drop-target");
@@ -3084,8 +3105,9 @@ function makeDropTarget(element, target, label) {
     if (!event.dataTransfer.types.includes(DRAG_TYPE)) return;
     event.preventDefault();
     element.classList.remove("drop-target");
-    const items = draggedItems;
+    const items = draggedItemsFor(target);
     draggedItems = [];
+    draggedByFile = false;
     moveInto(items, target);
   });
 }
