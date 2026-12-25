@@ -28,6 +28,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - [Hardware](#hardware)
 - [Roadmap](#roadmap)
 - [Tested machines](#tested-machines)
+- [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - [Build and flash](#build-and-flash)
 - [Setup](#setup)
 - [Access code and pairing](#access-code-and-pairing)
@@ -53,6 +54,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📱 **Easy setup.** A captive-portal Wi-Fi network (**Embroidery Connect Setup**) walks you through joining your network.
 - 💡 **Status light.** One RGB LED shows what the stick is doing.
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
+- 🧭 **Knows where your machine looks.** Pick your machine on the web page and it warns you about designs in folders the machine may not open, and offers to move them. See [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
@@ -182,6 +184,26 @@ Sending files needs an 8-digit access code. It is shown on the setup page and on
 If you lost it, press **BOOT** once (a tap under 2 seconds) while the stick is on your Wi-Fi. The light pulses purple for 120 seconds, and pressing again extends the window. Open `http://embroidery-connect.local` in that time and the code fills in by itself; the page also lists it under "Access code" so you can copy it into ZigZag. The window closes shortly after a client sends the correct code.
 
 Holding 2 seconds starts a white blink; release before 5 seconds to cancel. Holding 5 seconds forgets Wi-Fi.
+
+## Which folder does my machine read?
+
+Embroidery machines only look for designs in certain folders. Click **Machine** at the bottom of the web page and pick yours: the page then marks designs it may not find, offers to move them and sends new ones to the right place.
+
+| Machines | Where designs go | How sure |
+| --- | --- | --- |
+| Brother Innov-is 750E, NV1250D | Top level only | [Maker's manual](https://www.manualslib.com/manual/22122/Brother-Nv1250d.html?page=180) |
+| Brother SB7050E | Top level or one folder deep; at most 200 designs and folders | [Maker's manual](https://www.manualsdir.com/manuals/376980/brother-sb7050e.html?page=73) |
+| Brother PE535, PE550D, SE600, SE625, SE630, SE700, SE725 | Top level or one folder deep | [Maker's support page](https://support.brother.com/g/b/faqend.aspx?c=us&lang=en&prod=hf_pe535eus&faqid=faqh00101509_000) |
+| Brother Innov-is NS1750D, NS1850D, LB5000, LB5500, LB7000 | Top level or one folder deep | [Maker's support page](https://support.brother.com/g/b/faqend.aspx?c=us&lang=en&prod=hf_pe535eus&faqid=faqh00101509_000) |
+| Brother NV1200, NQ1600E, BP2100 | Top level or one folder deep | [Maker's manual](https://www.manualslib.com/manual/22121/Brother-Nv1200.html?page=176) |
+| Brother NV6000D, PR-620, PR650e | Folders, also folders inside folders | Maker's manuals: [PR-620](https://www.manualslib.com/manual/22136/Brother-Pr-620.html?page=134), [PR650e](https://www.manualslib.com/manual/976950/Brother-Pr650e.html?page=162), [NV6000D](https://www.manualslib.com/manual/22124/Brother-Nv6000d.html?page=267) |
+| Janome MC200E, MC230E, MC12000, MB-4, MB-4S | A folder inside `EMB`, such as `EMB/Embf` | Maker's instructions: [MC230E](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc230e.pdf), [MC12000](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc12k.pdf), [MB-4](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mb-4.pdf) |
+| Janome MC400E, MC500E | Top level, or a folder inside `EMB` | [Maker's instructions](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-500e.pdf) |
+| Janome MC15000, Skyline S9 | `EMB/Embf` or the top level | Maker's instructions: [MC15000](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc15k.pdf), [Skyline S9](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-skys9.pdf) |
+| Other Janome, Elna | `EMB/Embf` | Advice only ([Janome Australia](https://janome.com.au/saving-files-for-janome-embroidery-machines/)) |
+| Other Brother, Baby Lock, BERNINA, bernette, Husqvarna Viking, Pfaff, Singer, Ricoma, Tajima, Barudan, Melco | Top level | Advice only: no rule from the maker was found |
+
+If your machine behaves differently, or you know the rule for one marked "advice only", please open an issue with the model and what you saw. This is a guide, not a promise: check your machine's manual. The project is not affiliated with any of these makers.
 
 ## Connect it to ZigZag Studio
 
@@ -379,9 +401,10 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |
 | `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401 |
 | `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401 |
+| `POST /api/machine?id=` | yes | Remember which machine the device is plugged into: up to 32 characters of `a-z`, `0-9` and `-`; an empty id clears it. The device only stores the id (the web page knows the machines). Answers `{"machine":"..."}`. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 500 |
 | `POST /api/display?rotation=` | yes | Rotate the screen: `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 404 (no screen), 500 |
 
-`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
+`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `machine` (the id set with `/api/machine`, empty when not set), `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
 
 `card` appears only on boards with a card slot: `state` is `none` (no card), `ready` (in use), `unreadable` (in the slot, but its file system can't be read) or `error` (a card seems to be there but does not respond; `storage` is then `Flash`). With `ready` and `unreadable` there is `size` in bytes, and `fs`: `FAT32`, `FAT16`, `FAT12`, `exFAT`, `NTFS`, `GPT`, `damaged FAT`, `no file system` or `read error`.
 

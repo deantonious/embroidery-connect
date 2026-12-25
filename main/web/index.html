@@ -242,6 +242,46 @@ button.icon-button:hover {
   margin-top: 10px;
 }
 
+/* "Which machine is this device plugged into?" above the list. */
+.machine-hint {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 4px 14px;
+}
+
+.machine-hint span {
+  flex: 1;
+}
+
+#machineWarning {
+  flex: none;
+}
+
+#machineWarning button {
+  margin-right: 6px;
+}
+
+#machineSelect {
+  width: 100%;
+  max-width: none;
+}
+
+#sendWarning {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+
+#sendWarning:empty {
+  display: none;
+}
+
+.row-warning {
+  flex: none;
+  display: grid;
+}
+
 /* The "Rename device" dialog. */
 dialog {
   width: min(420px, calc(100vw - 32px));
@@ -1371,19 +1411,37 @@ footer .spacer {
       <button type="button" class="icon-button round" id="moveHelpButton" aria-expanded="false" aria-controls="moveHelp" title="Which folder does my machine read?" aria-label="Which folder does my machine read?"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
     </div>
     <div class="move-help muted hidden" id="moveHelp">
-      <p>Embroidery machines only look for designs in certain folders, and it differs by model.</p>
-      <ul>
-        <li>Brother and Baby Lock: the top level is safest. Some models open folders, others can't.</li>
-        <li>Janome and Elna: use EMB/Embf. Some models also read the top level.</li>
-        <li>Other makes: start with the top level.</li>
-      </ul>
+      <div id="moveHelpGeneric">
+        <p>Embroidery machines only look for designs in certain folders, and it differs by model.</p>
+        <ul>
+          <li>Brother and Baby Lock: the top level is safest. Some models open folders, others can't.</li>
+          <li>Janome and Elna: use EMB/Embf. Some models also read the top level.</li>
+          <li>Other makes: start with the top level.</li>
+        </ul>
+      </div>
+      <p id="moveHelpMachine"></p>
       <p>If a design doesn't show up on the machine, move it and check the machine's manual.</p>
+      <button type="button" class="link hidden" id="moveMachineButton">Choose your machine</button>
     </div>
     <div class="folder-picker" id="folderPicker"></div>
-    <div class="dialog-message muted" id="moveMessage"></div>
+    <div class="dialog-message muted" id="moveMessage" role="status"></div>
     <div class="dialog-buttons">
       <button type="button" class="secondary" id="moveCancel">Cancel</button>
       <button id="moveConfirm">Move here</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="machineDialog" aria-labelledby="machineTitle">
+  <form id="machineForm" method="dialog">
+    <h2 id="machineTitle">Your embroidery machine</h2>
+    <p class="muted">Machines only look for designs in certain folders. Pick yours and this page warns you when a design is where it can't be found.</p>
+    <select id="machineSelect" aria-label="Your machine"></select>
+    <div class="dialog-message muted" id="machineRule" role="status"></div>
+    <div class="dialog-message text-error" id="machineMessage" role="alert"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="machineCancel">Cancel</button>
+      <button id="machineSave">Save</button>
     </div>
   </form>
 </dialog>
@@ -1425,8 +1483,19 @@ footer .spacer {
       <span class="muted">or drop design files here</span>
       <label class="send-to"><span class="muted">Send to</span><select id="destination"></select></label>
       <input id="filePicker" type="file" multiple class="hidden">
+      <span class="text-warning" id="sendWarning" role="status"></span>
     </div>
     <ul class="upload-queue" id="uploadQueue"></ul>
+    <div class="panel machine-hint hidden" id="machineHint">
+      <span>Which machine is this device plugged into?</span>
+      <button class="link" id="machineHintChoose">Choose</button>
+      <button class="clear-selection" id="machineHintClose" aria-label="Dismiss" title="Dismiss">✕</button>
+    </div>
+    <div class="panel card-panel hidden" id="machineWarning">
+      <div role="status"><b id="machineWarningTitle"></b><p class="muted" id="machineWarningRule"></p></div>
+      <button class="secondary compact" id="machineShowButton">Show</button>
+      <button class="compact" id="machineMoveButton">Move them</button>
+    </div>
     <div class="list-header" id="listHeader"><h2>Stored Designs <span class="muted" id="designCount"></span></h2>
       <input id="search" placeholder="Search designs" aria-label="Search designs">
       <button class="secondary" id="refreshButton" aria-label="Refresh" title="Refresh">↻</button></div>
@@ -1465,6 +1534,7 @@ footer .spacer {
   <span id="deviceMessage"></span>
   <span id="codeDisplay" class="hidden">Code <span class="access-code" id="codeValue"></span></span>
   <button class="link" id="showCodeButton">Access code</button>
+  <button class="link hidden" id="machineButton">Machine</button>
   <button class="link hidden" id="rotateButton">Rotate screen</button>
   <button class="link" id="rescanButton">Rescan drive</button>
   <button class="link" id="forgetWifiButton">Forget Wi-Fi</button>
@@ -1827,6 +1897,8 @@ async function errorText(response) {
  * status: pressing the device's button reveals the code there for a moment.
  */
 function showPairing(message) {
+  filesLoaded = false;
+  updateMachineNotices();
   // Not redrawn if the prompt is there: closing the dialog gives the focus back to its button.
   if (!byId("listPairButton")) renderList();
   byId("codeDisplay").classList.add("hidden");
@@ -1996,6 +2068,7 @@ byId("eraseForm").onsubmit = async (event) => {
 async function loadStatus() {
   try {
     const changesBefore = rotationChanges;
+    const machineBefore = machineChanges;
     const s = await (await fetch("/api/status")).json();
     // Only devices with a screen report a rotation.
     byId("rotateButton").classList.toggle("hidden", s.rotation === undefined);
@@ -2019,6 +2092,8 @@ async function loadStatus() {
     // A card is never formatted this way; an unreadable one has its own button above.
     byId("formatButton").classList.toggle("hidden", s.storage === "SD" || (!storageBroken && !s.formatRecommended));
     showCard(s.card);
+    // As with the rotation: an answer that was on its way while saving is out of date.
+    if (machineBefore === machineChanges && !savingMachine) setMachine(s.machine);
   } catch (error) {
     byId("statusDot").className = "status-dot error";
     byId("statusText").textContent = "Offline";
@@ -2026,10 +2101,229 @@ async function loadStatus() {
 }
 
 // =====================================================================
+// The machine the device is plugged into, and the folders it reads
+// =====================================================================
+
+const folderParts = (folder) => folder.toLowerCase().split("/").filter(Boolean);
+const okIf = (ok, otherwise) => (ok ? "ok" : otherwise);
+const inEmbf = (parts) => parts.join("/") === "emb/embf";
+const inEmb = (parts) => (parts[0] === "emb" ? okIf(parts.length === 2, "unsure") : "bad");
+
+// verdict() gets the folders a design is in, lower case because FAT ignores case.
+const RULES = {
+  top: {
+    text: "Only reads designs at the top level.",
+    verdict: (parts) => okIf(!parts.length, "bad"),
+  },
+  one: {
+    text: "Reads designs at the top level and in folders there, but not in folders inside folders.",
+    verdict: (parts) => okIf(parts.length <= 1, "bad"),
+  },
+  folders: {
+    text: "Reads designs at the top level and one folder deep. It may not find them any deeper.",
+    verdict: (parts) => okIf(parts.length <= 1, "unsure"),
+  },
+  nested: {
+    text: "Reads designs at the top level and in folders, also folders inside folders.",
+    verdict: () => "ok",
+  },
+  topAdvised: {
+    text: "The top level is the safest place. Models differ, so your machine's manual has the last word.",
+    verdict: (parts) => okIf(!parts.length, "unsure"),
+  },
+  emb: {
+    text: "Only reads designs in a folder inside EMB, such as EMB/Embf.",
+    verdict: inEmb,
+  },
+  embOrTop: {
+    text: "Reads designs at the top level and in a folder inside EMB, such as EMB/Embf.",
+    verdict: (parts) => (parts.length ? inEmb(parts) : "ok"),
+  },
+  embfOrTop: {
+    text: "Reads designs in EMB/Embf and at the top level. It may not find them in other folders.",
+    verdict: (parts) => okIf(!parts.length || inEmbf(parts), "unsure"),
+  },
+  embfAdvised: {
+    text: "EMB/Embf is the safest place. Models differ, so your machine's manual has the last word.",
+    verdict: (parts) => okIf(inEmbf(parts), "unsure"),
+  },
+};
+
+// The device stores only the id, so an id must never change or be reused. A rule that says
+// "can't" (top, one, emb, embOrTop) needs the maker's word for it: see the README.
+const MACHINES = (() => {
+  const list = [];
+  const add = (vendor, formats, folder, models) => {
+    for (const [id, name, rule, note] of models) list.push({ id, vendor, name, formats, rule, folder, note });
+  };
+  add("Brother", "pes phc dst pen pec", "", [
+    ["brother-750e", "Innov-is 750E, NV1250D", "top"],
+    ["brother-sb7050e", "SB7050E", "one", "At most 200 designs and folders in total."],
+    ["brother-pe535", "PE535, PE550D, SE600, SE625, SE630, SE700, SE725", "folders"],
+    ["brother-ns1750d", "Innov-is NS1750D, NS1850D, LB5000, LB5500, LB7000", "folders"],
+    ["brother-nv1200", "NV1200, NQ1600E, BP2100", "folders"],
+    ["brother-pr", "NV6000D, PR-620, PR650e", "nested"],
+    ["brother-other", "Other, or not sure", "topAdvised"],
+  ]);
+  add("Baby Lock", "pes phc dst pen pec", "", [["babylock", "All models", "topAdvised"]]);
+  add("Janome", "jef jef+", "EMB/Embf", [
+    ["janome-emb", "MC200E, MC230E, MC12000, MB-4, MB-4S", "emb"],
+    ["janome-500e", "MC400E, MC500E", "embOrTop"],
+    ["janome-15000", "MC15000, Skyline S9", "embfOrTop"],
+    ["janome-other", "Other, or not sure", "embfAdvised"],
+  ]);
+  add("Elna", "jef jef+", "EMB/Embf", [["elna", "All models", "embfAdvised"]]);
+  add("BERNINA", "exp", "", [["bernina", "BERNINA, bernette", "topAdvised", "Keep the .exp, .inf and .bmp files of a design together."]]);
+  add("Husqvarna Viking", "vp3 vip hus", "", [["viking", "All models", "topAdvised"]]);
+  add("Pfaff", "vp3 vip pcs", "", [["pfaff", "All models", "topAdvised"]]);
+  add("Singer", "xxx vp3 dst", "", [["singer", "All models", "topAdvised"]]);
+  add("Ricoma", "dst dsb", "", [["ricoma", "Ricoma", "topAdvised"]]);
+  add("Tajima", "dst tbf", "", [["tajima", "Tajima", "topAdvised"]]);
+  add("Barudan", "dst dsb u01", "", [["barudan", "Barudan", "topAdvised"]]);
+  add("Melco", "exp dst", "", [["melco", "Melco", "topAdvised"]]);
+  return list;
+})();
+
+let machineId;         // as the device reports it; undefined if its firmware can't store one
+let machine;           // its entry in MACHINES; undefined when not set or not known here
+let machineChanges = 0;
+let savingMachine = false;
+let showAffected = false; // the list is filtered to the designs the machine can't or may not find
+
+const folderVerdict = (entry, folder) => RULES[entry.rule].verdict(folderParts(folder));
+
+/** Whether a file is in one of the chosen machine's formats. */
+function machineReads(path) {
+  const name = fileName(path);
+  return Boolean(machine) && name.includes(".") && machine.formats.split(" ").includes(name.split(".").pop().toLowerCase());
+}
+
+const fileVerdict = (path) => (machineReads(path) ? folderVerdict(machine, folderOf(path)) : "ok");
+
+const ruleText = () => RULES[machine.rule].text + (machine.note ? " " + machine.note : "");
+
+/** Sets text only when it differs, so screen readers don't repeat it. */
+function setText(id, text) {
+  if (byId(id).textContent !== text) byId(id).textContent = text;
+}
+
+function setMachine(id) {
+  if (id === machineId) return;
+  machineId = id;
+  machine = MACHINES.find((entry) => entry.id === id);
+  byId("machineButton").classList.toggle("hidden", id === undefined);
+  updateDestinations();
+  if (filesLoaded) renderList();
+  if (moveDialog.open) {
+    updateMoveHelp();
+    renderFolderPicker();
+  }
+}
+
+/** The hint to choose a machine, or the warning about designs it won't find. */
+function updateMachineNotices() {
+  const affected = filesLoaded ? files.filter((file) => fileVerdict(file.path) !== "ok") : [];
+  if (!affected.length) showAffected = false;
+  byId("machineHint").classList.toggle("hidden",
+    !filesLoaded || !getAccessCode() || machineId === undefined || Boolean(machine) ||
+    Boolean(localStorage.getItem("ec-machine-hint")));
+  byId("machineWarning").classList.toggle("hidden", !affected.length);
+  if (!affected.length) {
+    setText("machineWarningTitle", "");
+    setText("machineWarningRule", "");
+    return;
+  }
+  const bad = affected.filter((file) => fileVerdict(file.path) === "bad").length;
+  const unsure = affected.length - bad;
+  const count = bad || unsure;
+  setText("machineWarningTitle",
+    "Your " + machine.vendor + (bad ? " can't find " : " may not find ") + count +
+    (count === 1 ? " design where it is now" : " designs where they are now") +
+    (bad && unsure ? ", and may not find " + unsure + (unsure === 1 ? " other." : " others.") : "."));
+  setText("machineWarningRule", ruleText());
+  setText("machineShowButton", showAffected ? "Show all" : "Show");
+  setText("machineMoveButton", affected.length === 1 ? "Move it" : "Move them");
+}
+
+byId("machineShowButton").onclick = () => {
+  showAffected = !showAffected;
+  renderList();
+};
+byId("machineMoveButton").onclick = () => {
+  const items = files.filter((file) => fileVerdict(file.path) !== "ok")
+    .map((file) => ({ path: file.path, folder: false, count: 1 }));
+  openMoveDialog(items, machine.folder);
+};
+
+// --- Choosing the machine --------------------------------------------
+
+const machineDialog = byId("machineDialog");
+let openedWith = ""; // the choice the dialog opened with
+
+byId("machineSelect").add(new Option("Not set", ""));
+for (const vendor of new Set(MACHINES.map((entry) => entry.vendor))) {
+  const group = document.createElement("optgroup");
+  group.label = vendor;
+  for (const entry of MACHINES.filter((other) => other.vendor === vendor)) group.append(new Option(entry.name, entry.id));
+  byId("machineSelect").append(group);
+}
+
+function showMachineRule() {
+  const entry = MACHINES.find((other) => other.id === byId("machineSelect").value);
+  byId("machineRule").textContent =
+    entry ? entry.vendor + ": " + RULES[entry.rule].text + (entry.note ? " " + entry.note : "") : "";
+}
+
+function openMachineDialog() {
+  openedWith = byId("machineSelect").value = machine ? machine.id : "";
+  byId("machineMessage").textContent = "";
+  byId("machineSave").disabled = savingMachine;
+  showMachineRule();
+  machineDialog.showModal();
+}
+
+byId("machineSelect").onchange = showMachineRule;
+byId("machineButton").onclick = byId("machineHintChoose").onclick = byId("moveMachineButton").onclick = openMachineDialog;
+byId("machineCancel").onclick = () => machineDialog.close();
+byId("machineHintClose").onclick = () => {
+  localStorage.setItem("ec-machine-hint", "dismissed");
+  updateMachineNotices();
+};
+
+byId("machineForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const id = byId("machineSelect").value;
+  // Saving an untouched "Not set" would erase an id set by a newer page.
+  if (id === openedWith) return machineDialog.close();
+  savingMachine = true;
+  byId("machineSave").disabled = true;
+  let problem = "";
+  try {
+    const response = await api("/api/machine?id=" + encodeURIComponent(id), { method: "POST" });
+    if (response.ok) {
+      const saved = (await response.json()).machine;
+      machineChanges++;
+      machineDialog.close();
+      setMachine(saved);
+    } else if (response.status === 401) {
+      machineDialog.close();
+    } else {
+      problem = await errorText(response);
+    }
+  } catch (error) {
+    problem = "No connection to the device.";
+  }
+  savingMachine = false;
+  byId("machineSave").disabled = false;
+  byId("machineMessage").textContent = problem;
+};
+
+// =====================================================================
 // Design list
 // =====================================================================
 
 let files = [];          // every file on the device: { path, size }
+let filesLoaded = false; // false until the list has arrived, and again after an error
 let selected = null;     // the file shown in the preview panel
 const downloads = {};    // "path|size" -> { buffer, design, image }, so each file downloads once
 
@@ -2180,6 +2474,8 @@ function setChecked(paths, checked) {
 const ICONS = {
   chevron: '<svg class="chevron" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>',
   folder: '<svg class="folder-icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" fill-opacity="0.15" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  bad: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19zM12 10v4M12 17h.01"/></svg>',
+  unsure: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01"/></svg>',
   trash: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
 };
 
@@ -2273,6 +2569,17 @@ function fileRow(file, depth) {
   row.querySelector(".muted").textContent = formatBytes(file.size);
   row.querySelector(".file-type").textContent = extension;
 
+  const verdict = fileVerdict(file.path);
+  if (verdict !== "ok") {
+    const mark = document.createElement("span");
+    mark.className = "row-warning " + (verdict === "bad" ? "text-error" : "text-warning");
+    mark.innerHTML = ICONS[verdict];
+    mark.title = verdict === "bad" ? "Your machine can't find this design here" : "Your machine may not find this design here";
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", mark.title);
+    row.querySelector(".file-type").before(mark);
+  }
+
   const deleteButton = row.querySelector(".row-delete");
   deleteButton.title = "Delete " + name;
   deleteButton.setAttribute("aria-label", "Delete " + name);
@@ -2318,9 +2625,11 @@ function renderList() {
   if (!getAccessCode()) return showPairPrompt(list);
   list.classList.toggle("selecting", isSelecting());
 
-  const shown = files.filter((file) => file.path.toLowerCase().includes(query));
+  updateMachineNotices(); // also switches the filter off when nothing is affected any more
+  const shown = files.filter((file) =>
+    file.path.toLowerCase().includes(query) && (!showAffected || fileVerdict(file.path) !== "ok"));
   shownFiles = shown;
-  addTreeRows(list, buildTree(shown), 0, query !== "");
+  addTreeRows(list, buildTree(shown), 0, query !== "" || showAffected);
   list.scrollTop = scrollTop;
 
   if (!shown.length) {
@@ -2551,20 +2860,63 @@ function renderFolderPicker() {
 
   const unchanged = moveTarget === null || moveTarget === current;
   byId("moveConfirm").disabled = unchanged;
-  byId("moveMessage").textContent = moveTarget === null ? "Pick a folder." : "";
+  const warning = moveTarget === null ? "" : moveWarning(movingItems, moveTarget);
+  byId("moveMessage").className = "dialog-message " + (warning ? "text-warning" : "muted");
+  byId("moveMessage").textContent = moveTarget === null ? "Pick a folder." : warning;
 }
 
-function openMoveDialog(items) {
+/** What the machine would make of the moved designs in `target`; "" if nothing is wrong. */
+function moveWarning(items, target) {
+  const verdicts = [];
+  for (const item of items) {
+    const to = (target ? target + "/" : "") + fileName(item.path);
+    const moved = item.folder
+      ? files.filter((file) => file.path.startsWith(item.path + "/")).map((file) => to + file.path.slice(item.path.length))
+      : [to];
+    verdicts.push(...moved.filter(machineReads).map(fileVerdict));
+  }
+  const worst = ["bad", "unsure"].find((verdict) => verdicts.includes(verdict));
+  if (!worst) return "";
+  const count = verdicts.filter((verdict) => verdict === worst).length;
+  const which = count < verdicts.length ? count + " of these designs" : count === 1 ? "this design" : "these designs";
+  return "Your " + machine.vendor + (worst === "bad" ? " can't find " : " may not find ") + which + " there.";
+}
+
+/** A folder path spelled the way the device already has it, as far as it exists. */
+function asOnDevice(folder) {
+  const folders = allFolders();
+  return folder.split("/").reduce((path, part) => {
+    const next = path ? path + "/" + part : part;
+    return folders.find((other) => other.toLowerCase() === next.toLowerCase()) || next;
+  }, "");
+}
+
+function updateMoveHelp() {
+  byId("moveHelpGeneric").classList.toggle("hidden", Boolean(machine));
+  byId("moveHelpMachine").classList.toggle("hidden", !machine);
+  byId("moveHelpMachine").textContent = machine ? machine.vendor + ": " + ruleText() : "";
+  byId("moveMachineButton").classList.toggle("hidden", machineId === undefined);
+  byId("moveMachineButton").textContent = machine ? "Change machine" : "Choose your machine";
+}
+
+/** `target` preselects a folder, which is offered even if the device doesn't have it yet. */
+function openMoveDialog(items, target) {
   if (!items.length) return;
   movingItems = items;
   newFolders = [];
   moveTarget = null;
+  if (target !== undefined) {
+    moveTarget = asOnDevice(target);
+    const parts = moveTarget.split("/").filter(Boolean);
+    newFolders = parts.map((part, depth) => parts.slice(0, depth + 1).join("/"));
+  }
+  updateMoveHelp();
   byId("moveTitle").textContent = "Move " + describeItems(items) + " to…";
   renderFolderPicker();
   showMoveHelp(false);
   moveDialog.showModal();
   // Focus would otherwise start on the info button.
-  byId("folderPicker").querySelector("button:not(:disabled)").focus();
+  byId("folderPicker").querySelector(target === undefined ? "button:not(:disabled)" : ".chosen").focus();
 }
 
 function showMoveHelp(show) {
@@ -2809,6 +3161,8 @@ document.addEventListener("keydown", (event) => {
 });
 
 function showListError(text) {
+  filesLoaded = false;
+  updateMachineNotices();
   byId("designList").innerHTML = '<div class="empty-message text-error" id="listMessage"></div>';
   byId("listMessage").textContent = text;
 }
@@ -2828,6 +3182,7 @@ async function loadFiles() {
     byId("storageBar").style.width = 100 - (data.free / data.total) * 100 + "%";
 
     files = data.files.sort((a, b) => a.path.localeCompare(b.path));
+    filesLoaded = true;
     updateDestinations();
     if (selected && !files.some((file) => file.path === selected.path)) clearSelection();
     for (const path of checkedPaths) {
@@ -3139,7 +3494,8 @@ async function sendFile(file, path, replace, row, status) {
 /** Where a file goes, based on the Send to menu. */
 function destinationFor(file) {
   const choice = byId("destination").value;
-  const folder = choice === "auto" ? (/\.jef$/i.test(file.name) ? "EMB/Embf" : "") : choice;
+  const automatic = machineReads(file.name) ? machine.folder : /\.jef$/i.test(file.name) ? "EMB/Embf" : "";
+  const folder = choice === "auto" ? automatic : choice;
   return folder ? folder + "/" + file.name : file.name;
 }
 
@@ -3205,11 +3561,16 @@ function updateDestinations() {
 
   const menu = byId("destination");
   menu.textContent = "";
-  menu.add(new Option("Automatic (.jef → EMB/Embf)", "auto"));
+  const automatic = machine ? machine.folder || "top level" : ".jef → EMB/Embf";
+  menu.add(new Option("Automatic (" + automatic + ")", "auto"));
   menu.add(new Option("Top level of the drive", ""));
   for (const folder of [...folders].sort()) menu.add(new Option(folder, folder));
   menu.add(new Option("New folder…", "+new"));
   menu.value = chosenDestination;
+
+  const verdict = machine && chosenDestination !== "auto" ? folderVerdict(machine, chosenDestination) : "ok";
+  setText("sendWarning", verdict === "ok" ? "" :
+    "Your " + machine.vendor + (verdict === "bad" ? " can't find" : " may not find") + " designs in this folder.");
 }
 
 byId("destination").onchange = function () {
