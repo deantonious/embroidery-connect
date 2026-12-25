@@ -40,6 +40,7 @@
 #define MAX_COMPONENTS    4
 #define PATH_BUF          160
 #define QUERY_BUF         320
+#define MOVE_QUERY_BUF    640 // two paths, each byte of which may arrive as %XX
 #define MAX_UPLOAD        8388608u
 #define SPARE_BYTES       (16u * 1024u)
 #define DRAIN_CHUNK       512
@@ -363,7 +364,8 @@ static bool utf8_valid(const char *s, size_t n)
     return true;
 }
 
-static bool path_is_valid(const char *p)
+// A design path must end in a name with an extension; a folder path needn't.
+static bool rel_path_is_valid(const char *p, bool need_ext)
 {
     // The info file is the device's own: shown on the drive, but never listed, replaced or deleted here.
     if (device_info_is_path(p)) {
@@ -387,7 +389,7 @@ static bool path_is_valid(const char *p)
                 return false;
             }
             if (ch == 0) {
-                return memchr(start, '.', cl) != NULL;
+                return !need_ext || memchr(start, '.', cl) != NULL;
             }
             start = c + 1;
             continue;
@@ -396,6 +398,11 @@ static bool path_is_valid(const char *p)
             return false;
         }
     }
+}
+
+static bool path_is_valid(const char *p)
+{
+    return rel_path_is_valid(p, true);
 }
 
 static bool parse_query(httpd_req_t *req, char *rel, size_t rel_cap, bool *replace)
@@ -984,6 +991,185 @@ static esp_err_t files_handler(httpd_req_t *req)
     return err;
 }
 
+static int count_components(const char *p)
+{
+    int n = 1;
+    for (; *p; p++) {
+        n += *p == '/';
+    }
+    return n;
+}
+
+// Finds how far below `path` the deepest entry sits and how long its path is past `path`,
+// so a folder is only moved where everything inside it stays within the path limits.
+static void measure_tree(char *path, size_t base, int depth, int *max_depth, size_t *max_len)
+{
+    DIR *d = opendir(path);
+    if (!d) {
+        return;
+    }
+    size_t here = strlen(path);
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        size_t n = strlen(e->d_name);
+        if (here + 1 + n >= PATH_BUF) {
+            *max_len = REL_MAX + 1;
+            continue;
+        }
+        path[here] = '/';
+        memcpy(path + here + 1, e->d_name, n + 1);
+        if (depth + 1 > *max_depth) {
+            *max_depth = depth + 1;
+        }
+        if (strlen(path) - base > *max_len) {
+            *max_len = strlen(path) - base;
+        }
+        if (e->d_type == DT_DIR && depth + 1 <= MAX_COMPONENTS) {
+            measure_tree(path, base, depth + 1, max_depth, max_len);
+        }
+        path[here] = 0;
+    }
+    closedir(d);
+}
+
+static bool query_path(const char *query, const char *key, char *out, size_t cap)
+{
+    char enc[QUERY_BUF];
+    return httpd_query_key_value(query, key, enc, sizeof(enc)) == ESP_OK && url_decode(enc, out, cap) &&
+           rel_path_is_valid(out, false);
+}
+
+// Kept out of move_handler's frame, so the query buffers are off the stack while it works.
+static __attribute__((noinline)) bool parse_move_query(httpd_req_t *req, char *from, char *to, size_t cap,
+                                                       bool *replace)
+{
+    size_t qlen = httpd_req_get_url_query_len(req);
+    if (qlen == 0 || qlen >= MOVE_QUERY_BUF) {
+        return false;
+    }
+    char query[MOVE_QUERY_BUF];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        !query_path(query, "from", from, cap) || !query_path(query, "to", to, cap)) {
+        return false;
+    }
+    char val[8];
+    *replace = httpd_query_key_value(query, "replace", val, sizeof(val)) == ESP_OK && strcmp(val, "1") == 0;
+    return true;
+}
+
+// Moves the file src over the existing file dst. Returns false with both designs where they were.
+static bool move_over_file(const char *src, const char *dst)
+{
+    drop_stale_temp();
+    // FAT rename can't overwrite, so the target is set aside rather than deleted until the
+    // move is safely in flash: a power cut at any step leaves both designs complete.
+    remove(OLD_FILE);
+    if (rename(dst, OLD_FILE) != 0) {
+        return false;
+    }
+    bool placed = rename(src, dst) == 0;
+    bool good = placed && storage_flush() == ESP_OK;
+    if (!good) {
+        // The target can only go back once its name is free again.
+        if ((!placed || rename(dst, src) == 0) && rename(OLD_FILE, dst) != 0) {
+            ESP_LOGE(TAG, "could not restore %s", dst);
+        }
+    } else {
+        remove(OLD_FILE);
+    }
+    // The outcome is settled by now; this is only the clean-up.
+    if (storage_flush() != ESP_OK) {
+        ESP_LOGW(TAG, "could not flush after moving to %s", dst);
+    }
+    return good;
+}
+
+// POST /api/move?from=<path>&to=<path>[&replace=1]: moves or renames a design or a folder. FAT
+// renames in place, so the data is never copied: the item is either at its old path or its new
+// one. Folders missing from `to` are made. An existing `to` is only overwritten with replace=1,
+// and only when both it and `from` are files.
+static esp_err_t move_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char from[REL_MAX + 1], to[REL_MAX + 1];
+    bool replace = false;
+    if (!parse_move_query(req, from, to, sizeof(from), &replace)) {
+        return send_error(req, "400 Bad Request", "invalid path");
+    }
+    drain_body(req, 0);
+    size_t from_len = strlen(from);
+    if (strncasecmp(to, from, from_len) == 0 && to[from_len] == '/') {
+        return send_error(req, "400 Bad Request", "cannot move a folder into itself");
+    }
+    // FAT ignores case, so "Heart.pes" to "heart.pes" is a rename of the same entry.
+    bool same_entry = strcasecmp(from, to) == 0;
+
+    if (drive_take(true) != ESP_OK) {
+        return send_drive_unavailable(req);
+    }
+    char src[PATH_BUF], dst[PATH_BUF];
+    snprintf(src, sizeof(src), "%s/%s", STORAGE_MOUNT, from);
+    snprintf(dst, sizeof(dst), "%s/%s", STORAGE_MOUNT, to);
+    struct stat src_st = {0}, dst_st;
+    bool over_file = false;
+    int result = 200;
+    const char *msg = "storage error";
+    if (stat(src, &src_st) != 0 || !(S_ISREG(src_st.st_mode) || S_ISDIR(src_st.st_mode))) {
+        result = 404;
+        msg = "no such file or folder";
+    } else if (S_ISREG(src_st.st_mode) && !path_is_valid(to)) {
+        result = 400;
+        msg = "invalid path";
+    } else if (!same_entry && stat(dst, &dst_st) == 0) {
+        over_file = replace && S_ISREG(src_st.st_mode) && S_ISREG(dst_st.st_mode);
+        if (!over_file) {
+            result = 409;
+            msg = "already exists";
+        }
+    } else if (S_ISDIR(src_st.st_mode)) {
+        int depth = 0;
+        size_t len = 0;
+        measure_tree(src, strlen(src), 0, &depth, &len);
+        if (count_components(to) + depth > MAX_COMPONENTS || strlen(to) + len > REL_MAX) {
+            result = 400;
+            msg = "too many folders deep";
+        }
+    }
+    bool changed = false;
+    if (result == 200 && strcmp(from, to) != 0) {
+        // Even a failed move may have made folders.
+        changed = true;
+        bool moved = over_file ? move_over_file(src, dst) : make_parents(dst) && rename(src, dst) == 0;
+        if (!moved) {
+            ESP_LOGE(TAG, "move failed: errno %d", errno);
+            result = 500;
+        }
+        if (!over_file && storage_flush() != ESP_OK) {
+            result = 500;
+        }
+    }
+    drive_give(changed, S_ISREG(src_st.st_mode) ? to : NULL);
+    if (result == 200 || result == 500) {
+        status_led_flash_result(result == 200);
+    }
+    if (result != 200) {
+        return send_error(req, result == 404 ? "404 Not Found" : status_line(result), msg);
+    }
+    listing_t body = {0};
+    list_append(&body, "{\"path\":\"");
+    list_append_escaped(&body, to);
+    list_append(&body, "\"}");
+    esp_err_t err = body.oom ? send_error(req, "500 Internal Server Error", "out of memory")
+                             : send_json(req, "200 OK", body.buf);
+    free(body.buf);
+    return err;
+}
+
 static esp_err_t rescan_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
@@ -1299,6 +1485,7 @@ esp_err_t http_api_start(void)
         {.uri = "/api/format",      .method = HTTP_POST,   .handler = format_handler},
         {.uri = "/api/forget-wifi", .method = HTTP_POST,   .handler = forget_wifi_handler},
         {.uri = "/api/hostname",    .method = HTTP_POST,   .handler = hostname_handler},
+        {.uri = "/api/move",        .method = HTTP_POST,   .handler = move_handler},
         {.uri = "/api/display",     .method = HTTP_POST,   .handler = display_handler},
         {.uri = "/api/*",           .method = HTTP_OPTIONS, .handler = preflight_handler},
         {.uri = "/files",           .method = HTTP_OPTIONS, .handler = preflight_handler},

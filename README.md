@@ -373,6 +373,7 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 503 |
 | `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
 | `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
+| `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 503, 500 |
 | `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
 | `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
 | `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |

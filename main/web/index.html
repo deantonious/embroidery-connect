@@ -706,6 +706,122 @@ button.danger-filled {
   color: var(--on-danger);
 }
 
+/* Dragging designs onto a folder (desktop only). */
+.design-row.dragged,
+.folder-row.dragged {
+  opacity: 0.45;
+}
+
+.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -3px;
+  background: var(--selected) !important;
+}
+
+.folder-row.drop-target::after,
+.list-header.drop-target::after,
+.selection-bar.drop-target::after {
+  content: attr(data-drop-label);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.drag-chip {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* The "Move to…" dialog: its title with an info button, and the folder picker. */
+.dialog-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.dialog-title h2 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+button.icon-button.round {
+  border-radius: 50%;
+}
+
+.move-help {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.move-help p,
+.move-help ul {
+  margin: 0;
+}
+
+.move-help ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.folder-picker {
+  max-height: min(50vh, 320px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+button.folder-option {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 8px 12px 8px calc(12px + var(--depth, 0) * 24px);
+  border: 2px solid transparent;
+  background: none;
+  color: var(--text);
+  font-weight: 400;
+  text-align: left;
+}
+
+button.folder-option:hover {
+  background: var(--surface-soft);
+}
+
+button.folder-option.chosen {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
+button.folder-option .folder-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+button.folder-option span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.folder-option.new-folder {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 button.clear-selection {
   padding: 6px 10px;
   border: 0;
@@ -1066,6 +1182,10 @@ button.secondary {
   color: var(--text);
 }
 
+button.compact {
+  padding: 6px 14px;
+}
+
 button.danger {
   background: transparent;
   border-color: var(--border);
@@ -1188,6 +1308,14 @@ footer .spacer {
   .selection-bar {
     gap: 8px;
   }
+  /* The bar's checkbox selects all too, so the link makes room for Move to… */
+  #selectAllButton {
+    display: none;
+  }
+  .selection-bar button.compact,
+  .selection-bar button.danger-filled {
+    padding: 6px 10px;
+  }
   /* Search gets its own full-width line under the heading. */
   .list-header {
     flex-wrap: wrap;
@@ -1226,6 +1354,30 @@ footer .spacer {
     <div class="dialog-buttons">
       <button type="button" class="secondary" id="renameCancel">Cancel</button>
       <button id="renameSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="moveDialog" aria-labelledby="moveTitle">
+  <form id="moveForm" method="dialog">
+    <div class="dialog-title">
+      <h2 id="moveTitle">Move to…</h2>
+      <button type="button" class="icon-button round" id="moveHelpButton" aria-expanded="false" aria-controls="moveHelp" title="Which folder does my machine read?" aria-label="Which folder does my machine read?"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>
+    </div>
+    <div class="move-help muted hidden" id="moveHelp">
+      <p>Embroidery machines only look for designs in certain folders, and it differs by model.</p>
+      <ul>
+        <li>Brother and Baby Lock: the top level is safest. Some models open folders, others can't.</li>
+        <li>Janome and Elna: use EMB/Embf. Some models also read the top level.</li>
+        <li>Other makes: start with the top level.</li>
+      </ul>
+      <p>If a design doesn't show up on the machine, move it and check the machine's manual.</p>
+    </div>
+    <div class="folder-picker" id="folderPicker"></div>
+    <div class="dialog-message muted" id="moveMessage"></div>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="moveCancel">Cancel</button>
+      <button id="moveConfirm">Move here</button>
     </div>
   </form>
 </dialog>
@@ -1283,6 +1435,7 @@ footer .spacer {
       <b id="selectionCount">0 selected</b>
       <button class="link" id="selectAllButton">Select all</button>
       <span class="spacer"></span>
+      <button class="secondary compact" id="moveSelectedButton">Move to…</button>
       <button class="danger-filled" id="deleteSelectedButton">Delete</button>
       <button class="clear-selection" id="clearSelectionButton" aria-label="Clear selection" title="Clear selection">✕</button>
     </div>
@@ -1909,9 +2062,10 @@ const thumbnailWatcher = new IntersectionObserver((entries) => {
 
 async function loadNextThumbnail() {
   if (thumbnailBusy || !thumbnailQueue.length) return;
-  thumbnailBusy = true;
   const row = thumbnailQueue.shift();
   const file = rowFiles.get(row);
+  if (!file) return loadNextThumbnail(); // the list was drawn again since this row was queued
+  thumbnailBusy = true;
   const thumb = row.querySelector(".thumb");
   const storageKey = "ec-th:" + file.path + "|" + file.size;
   try {
@@ -2045,6 +2199,10 @@ function folderRow(folder, depth, open) {
   );
   box.indeterminate = checkedCount > 0 && checkedCount < contents.length;
   row.prepend(box);
+
+  row.dataset.path = folder.path;
+  makeDraggable(row, { path: folder.path, folder: true, count: contents.length });
+  makeDropTarget(row, folder.path, "Drop to move into " + fileName(folder.path));
   return row;
 }
 
@@ -2078,6 +2236,9 @@ function fileRow(file, depth) {
   row.classList.toggle("checked", isChecked);
   row.prepend(makeCheckbox("Select " + name, isChecked, (checked) => setChecked([file.path], checked)));
   row.onclick = () => (isSelecting() ? setChecked([file.path], !isChecked) : selectFile(file, row));
+
+  row.dataset.path = file.path;
+  makeDraggable(row, { path: file.path, folder: false, count: 1 });
 
   rowFiles.set(row, file);
   if (DESIGN_EXTENSION.test(name) || imageType(name)) thumbnailWatcher.observe(row);
@@ -2173,6 +2334,257 @@ byId("selectAllBox").onchange = function () {
 };
 byId("clearSelectionButton").onclick = clearChecked;
 byId("deleteSelectedButton").onclick = () => deleteFiles([...checkedPaths]);
+
+// =====================================================================
+// Moving designs and folders
+// =====================================================================
+
+const canDrag = matchMedia("(pointer: fine)");
+
+/** Every folder on the device, including the folders between them ("A", "A/B"). */
+function allFolders() {
+  const folders = new Set();
+  for (const file of files) {
+    const parts = folderOf(file.path).split("/").filter(Boolean);
+    for (let depth = 1; depth <= parts.length; depth++) folders.add(parts.slice(0, depth).join("/"));
+  }
+  return [...folders].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Turns checked designs into what to move: a folder whose designs are all
+ * checked moves as one folder, so its subfolders come along; otherwise each
+ * checked design moves on its own.
+ */
+function moveItems(paths) {
+  const wanted = new Set(paths);
+  const items = [];
+  (function walk(node) {
+    for (const folder of node.folders.values()) {
+      const inside = filesIn(folder);
+      if (inside.length && inside.every((file) => wanted.has(file.path))) {
+        items.push({ path: folder.path, folder: true, count: inside.length });
+      } else {
+        walk(folder);
+      }
+    }
+    for (const file of node.files) {
+      if (wanted.has(file.path)) items.push({ path: file.path, folder: false, count: 1 });
+    }
+  })(buildTree(files));
+  return items;
+}
+
+function describeItems(items) {
+  if (items.length === 1) return fileName(items[0].path);
+  const designs = items.reduce((sum, item) => sum + item.count, 0);
+  return designs + (designs === 1 ? " design" : " designs");
+}
+
+/** Where the items are now, if they all share one folder; otherwise null. */
+function commonFolder(items) {
+  const parents = new Set(items.map((item) => folderOf(item.path)));
+  return parents.size === 1 ? [...parents][0] : null;
+}
+
+/** A folder can't go into itself or anywhere below itself. */
+function canMoveInto(items, target) {
+  return items.every((item) => !item.folder || (target !== item.path && !target.startsWith(item.path + "/")));
+}
+
+/**
+ * Moves each item into the target folder ("" is the top level). A design that
+ * is already there is only replaced after asking.
+ */
+async function moveInto(items, target) {
+  const failures = [];
+  let moved = 0;
+  for (const item of items) {
+    const name = fileName(item.path);
+    const to = target ? target + "/" + name : name;
+    if (to === item.path) continue;
+    const move = (extra = "") =>
+      api("/api/move?from=" + encodeURIComponent(item.path) + "&to=" + encodeURIComponent(to) + extra, { method: "POST" });
+    try {
+      let response = await move();
+      if (response.status === 409 && !item.folder &&
+          confirm(name + " is already in " + (target || "the top level") + ". Replace it?")) {
+        response = await move("&replace=1");
+      } else if (response.status === 409) {
+        failures.push(name + ": " + (item.folder ? "a folder with that name is already there" : "kept, not replaced"));
+        continue;
+      }
+      if (!response.ok) {
+        failures.push(name + ": " + (await errorText(response)));
+        continue;
+      }
+      moved++;
+      for (const path of [...checkedPaths]) {
+        if (path === item.path || path.startsWith(item.path + "/")) checkedPaths.delete(path);
+      }
+      if (selected && (selected.path === item.path || selected.path.startsWith(item.path + "/"))) {
+        selected = { ...selected, path: to + selected.path.slice(item.path.length) };
+      }
+    } catch (error) {
+      failures.push(name + ": no connection");
+    }
+  }
+  if (target) setFolderOpen(target, true);
+  await loadFiles();
+  if (failures.length) alert((moved ? "Some items could not be moved:\n" : "Nothing was moved:\n") + failures.join("\n"));
+}
+
+// --- The "Move to…" dialog -------------------------------------------
+
+const moveDialog = byId("moveDialog");
+let moveTarget = null;    // the folder chosen in the dialog ("" is the top level)
+let movingItems = [];
+let newFolders = [];      // folders typed in the dialog; made on the device when something moves in
+
+function folderOption(path, depth, note) {
+  const option = document.createElement("button");
+  option.type = "button";
+  option.className = "folder-option" + (path === moveTarget ? " chosen" : "");
+  option.style.setProperty("--depth", depth);
+  option.innerHTML = ICONS.folder + "<span></span>";
+  option.querySelector("span").textContent = path === "" ? "Stored Designs (top level)" : fileName(path);
+  if (note) {
+    const muted = document.createElement("small");
+    muted.className = "muted";
+    muted.textContent = note;
+    option.appendChild(muted);
+  }
+  option.disabled = !canMoveInto(movingItems, path);
+  option.onclick = () => {
+    moveTarget = path;
+    renderFolderPicker();
+  };
+  return option;
+}
+
+function renderFolderPicker() {
+  const picker = byId("folderPicker");
+  const scrollTop = picker.scrollTop;
+  const current = commonFolder(movingItems);
+  const folders = [...new Set([...allFolders(), ...newFolders])].sort((a, b) => a.localeCompare(b));
+  picker.textContent = "";
+  picker.appendChild(folderOption("", 0, current === "" ? "current" : ""));
+  for (const folder of folders) {
+    picker.appendChild(folderOption(folder, folder.split("/").length, current === folder ? "current" : ""));
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "folder-option new-folder";
+  add.textContent = "+ New folder" + (moveTarget ? " in " + fileName(moveTarget) : "");
+  add.onclick = () => {
+    const typed = (prompt("New folder name") || "").replace(/[\\/]/g, " ").trim();
+    if (!typed) return;
+    const path = moveTarget ? moveTarget + "/" + typed : typed;
+    newFolders.push(path);
+    moveTarget = path;
+    renderFolderPicker();
+  };
+  picker.appendChild(add);
+  picker.scrollTop = scrollTop;
+
+  const unchanged = moveTarget === null || moveTarget === current;
+  byId("moveConfirm").disabled = unchanged;
+  byId("moveMessage").textContent = moveTarget === null ? "Pick a folder." : "";
+}
+
+function openMoveDialog(items) {
+  if (!items.length) return;
+  movingItems = items;
+  newFolders = [];
+  moveTarget = null;
+  byId("moveTitle").textContent = "Move " + describeItems(items) + " to…";
+  renderFolderPicker();
+  showMoveHelp(false);
+  moveDialog.showModal();
+  // Focus would otherwise start on the info button.
+  byId("folderPicker").querySelector("button:not(:disabled)").focus();
+}
+
+function showMoveHelp(show) {
+  byId("moveHelp").classList.toggle("hidden", !show);
+  byId("moveHelpButton").setAttribute("aria-expanded", String(show));
+}
+
+byId("moveHelpButton").onclick = () => showMoveHelp(byId("moveHelp").classList.contains("hidden"));
+
+byId("moveSelectedButton").onclick = () => openMoveDialog(moveItems([...checkedPaths]));
+byId("moveCancel").onclick = () => moveDialog.close();
+byId("moveForm").onsubmit = (event) => {
+  event.preventDefault();
+  if (moveTarget === null) return;
+  moveDialog.close();
+  moveInto(movingItems, moveTarget);
+};
+
+// --- Dragging onto a folder (mouse and trackpad only) -----------------
+
+const DRAG_TYPE = "application/x-ec-move";
+let draggedItems = [];
+
+/** Makes a list row draggable; a checked row takes every checked design along. */
+function makeDraggable(row, item) {
+  if (!canDrag.matches) return;
+  row.draggable = true;
+  row.ondragstart = (event) => {
+    const checked = item.folder
+      ? files.filter((file) => file.path.startsWith(item.path + "/")).every((file) => checkedPaths.has(file.path))
+      : checkedPaths.has(item.path);
+    draggedItems = checked && isSelecting() ? moveItems([...checkedPaths]) : [item];
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData(DRAG_TYPE, "1");
+
+    const chip = document.createElement("div");
+    chip.className = "drag-chip";
+    chip.textContent = describeItems(draggedItems);
+    document.body.appendChild(chip);
+    event.dataTransfer.setDragImage(chip, 16, 16);
+    setTimeout(() => chip.remove());
+
+    for (const listRow of byId("designList").children) {
+      const path = listRow.dataset.path;
+      if (path && draggedItems.some((dragged) => path === dragged.path || path.startsWith(dragged.path + "/"))) {
+        listRow.classList.add("dragged");
+      }
+    }
+  };
+  row.ondragend = () => {
+    draggedItems = [];
+    for (const element of document.querySelectorAll(".dragged, .drop-target")) {
+      element.classList.remove("dragged", "drop-target");
+    }
+  };
+}
+
+/** Lets designs be dropped on an element to move them into `target`. */
+function makeDropTarget(element, target, label) {
+  element.dataset.dropLabel = label;
+  element.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer.types.includes(DRAG_TYPE) || !canMoveInto(draggedItems, target)) return;
+    if (commonFolder(draggedItems) === target) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    element.classList.add("drop-target");
+  });
+  element.addEventListener("dragleave", (event) => {
+    if (!element.contains(event.relatedTarget)) element.classList.remove("drop-target");
+  });
+  element.addEventListener("drop", (event) => {
+    if (!event.dataTransfer.types.includes(DRAG_TYPE)) return;
+    event.preventDefault();
+    element.classList.remove("drop-target");
+    const items = draggedItems;
+    draggedItems = [];
+    moveInto(items, target);
+  });
+}
+
+makeDropTarget(byId("listHeader"), "", "Drop to move to the top level");
+makeDropTarget(byId("selectionBar"), "", "Drop to move to the top level");
 
 // =====================================================================
 // Renaming the device
@@ -2708,11 +3120,13 @@ byId("uploadButton").onclick = () => byId("filePicker").click();
 
 const dropZone = byId("dropZone");
 dropZone.ondragover = (event) => {
+  if (!event.dataTransfer.types.includes("Files")) return;
   event.preventDefault();
   dropZone.classList.add("dragging");
 };
 dropZone.ondragleave = () => dropZone.classList.remove("dragging");
 dropZone.ondrop = (event) => {
+  if (!event.dataTransfer.types.includes("Files")) return;
   event.preventDefault();
   dropZone.classList.remove("dragging");
   uploadFiles(event.dataTransfer.files);
@@ -2723,11 +3137,7 @@ dropZone.ondrop = (event) => {
 let chosenDestination = "auto";
 
 function updateDestinations() {
-  const folders = new Set();
-  for (const file of files) {
-    const parts = folderOf(file.path).split("/").filter(Boolean);
-    for (let depth = 1; depth <= parts.length; depth++) folders.add(parts.slice(0, depth).join("/"));
-  }
+  const folders = new Set(allFolders());
   if (chosenDestination && chosenDestination !== "auto") folders.add(chosenDestination);
 
   const menu = byId("destination");
