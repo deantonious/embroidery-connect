@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in this repository. Humans: see [COLLABORATING.md](COLLABORATING.md), which also applies to agents.
+Guidance for AI coding agents working in this repository. Humans: see [CONTRIBUTING.md](CONTRIBUTING.md), which also applies to agents.
 
 ## What this is
 
@@ -86,4 +86,4 @@ There are no automated tests in the repository. Before calling something done:
 2. For web page changes, open the page against a real device or a local mock of the API, and check light, dark and a narrow window.
 3. Say plainly what you tested on hardware and what you didn't. The Waveshare ESP32-S3-Zero has been tested end to end. On the T-Dongle-S3 a contributor confirmed the board, Wi-Fi setup, uploads, deletes and the SD slot (SD pins verified); its LCD support is new and still being tested on hardware.
 
-Commit and pull request conventions are in [COLLABORATING.md](COLLABORATING.md).
+Commit and pull request conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
