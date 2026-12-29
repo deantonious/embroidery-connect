@@ -2538,6 +2538,8 @@ byId("pairForm").onsubmit = async (event) => {
     // Not api(): a wrong code here is answered in the dialog.
     const response = await fetch("/api/files", { headers: { "X-Access-Code": code } });
     if (response.status === 401) problem = "That code isn't right. Check it and try again.";
+    // Too many wrong codes: the device won't check any for a while, this one included.
+    if (response.status === 429) problem = await errorText(response);
   } catch (error) {
     problem = "Can't reach the device. Try again.";
   }
@@ -2639,13 +2641,16 @@ byId("eraseForm").onsubmit = async (event) => {
   loadFiles();
 };
 
+let hasScreen; // undefined until the device's status has arrived
+
 /** Fills in the header pill and the stat cards. */
 async function loadStatus() {
   try {
     const machineBefore = machineChanges;
     const s = await (await fetch("/api/status")).json();
     // Only devices with a screen report a rotation.
-    byId("screenButton").classList.toggle("hidden", s.rotation === undefined);
+    hasScreen = s.rotation !== undefined;
+    byId("screenButton").classList.toggle("hidden", !hasScreen);
     const storageBroken = s.storageOk === false;
     byId("statusDot").className = "status-dot " + (storageBroken ? "error" : s.usbHost ? "good" : "warning");
     byId("statusText").textContent =
@@ -2904,6 +2909,7 @@ let incoming;            // where other apps' designs go; undefined if the firmw
 let filesLoaded = false; // false until the list has arrived, and again after an error
 let selected = null;     // the file shown in the preview panel
 const downloads = {};    // "path|size" -> { buffer, design, image }, so each file downloads once
+let selectedReplaced = false; // the previewed file got new contents; show them with the next list
 
 // Image types every current browser can show. The device sends every file as
 // application/octet-stream, so the type is picked from the file's extension.
@@ -2950,7 +2956,7 @@ function readText(path, buffer) {
 async function getDesign(file) {
   const key = file.path + "|" + file.size;
   if (!downloads[key]) {
-    downloads[key] = (async () => {
+    const download = downloads[key] = (async () => {
       const response = await api("/files?path=" + encodeURIComponent(file.path));
       if (!response.ok) throw new Error("HTTP " + response.status);
       const buffer = await response.arrayBuffer();
@@ -2962,9 +2968,42 @@ async function getDesign(file) {
         text: readText(file.path, buffer),
       };
     })();
-    downloads[key].catch(() => delete downloads[key]); // let a failed download be retried
+    // Let a failed download be retried. The entry may be a newer one by then.
+    download.catch(() => {
+      if (downloads[key] === download) delete downloads[key];
+    });
   }
   return downloads[key];
+}
+
+const THUMBNAIL_PREFIX = "ec-th:"; // then "path|size", as in downloads
+let forgets = 0; // goes up when a file is replaced, so a late thumbnail of the old one isn't saved
+
+/**
+ * Drops the cached downloads and saved thumbnails whose "path|size" is stale.
+ * The browser may refuse storage altogether, which only means nothing was saved.
+ */
+function forgetCached(isStale) {
+  for (const key of Object.keys(downloads).filter(isStale)) {
+    downloads[key].then(({ image }) => {
+      // The preview panel keeps showing its picture until something else is picked.
+      if (image && byId("previewImage").getAttribute("src") !== image) URL.revokeObjectURL(image);
+    }, () => {});
+    delete downloads[key];
+  }
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(THUMBNAIL_PREFIX) && isStale(key.slice(THUMBNAIL_PREFIX.length))) localStorage.removeItem(key);
+    }
+  } catch (error) { /* no browser storage */ }
+}
+
+/** A file was stored at `path`: whatever was known about what was there before is out of date. */
+function forgetFile(path) {
+  const wanted = path.toLowerCase(); // FAT ignores case
+  forgets++;
+  forgetCached((key) => key.slice(0, key.lastIndexOf("|")).toLowerCase() === wanted);
+  if (selected && selected.path.toLowerCase() === wanted) selectedReplaced = true;
 }
 
 // Thumbnails load one at a time, only for rows that scroll into view. Each is
@@ -2988,27 +3027,58 @@ async function loadNextThumbnail() {
   if (!file) return loadNextThumbnail(); // the list was drawn again since this row was queued
   thumbnailBusy = true;
   const thumb = row.querySelector(".thumb");
-  const storageKey = "ec-th:" + file.path + "|" + file.size;
+  const storageKey = THUMBNAIL_PREFIX + file.path + "|" + file.size;
+  const forgetsBefore = forgets;
   try {
-    const saved = localStorage.getItem(storageKey);
+    let saved = null;
+    try {
+      saved = localStorage.getItem(storageKey);
+    } catch (error) { /* no browser storage: draw it again */ }
     if (saved) {
       thumb.innerHTML = '<img src="' + saved + '" alt="">';
     } else {
-      const { design, image } = await getDesign(file);
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 144;
-      if (design) drawDesign(canvas, design);
-      if (image) await drawImage(canvas, image);
-      if (design || image) {
+      let canvas = hasScreen && DESIGN_EXTENSION.test(file.path) ? await deviceThumbnail(file) : null;
+      if (!canvas) {
+        const { design, image } = await getDesign(file);
+        if (design || image) {
+          canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 144;
+          if (design) drawDesign(canvas, design);
+          if (image) await drawImage(canvas, image);
+        }
+      }
+      if (canvas) {
         thumb.replaceChildren(canvas);
         try {
-          localStorage.setItem(storageKey, canvas.toDataURL("image/webp", 0.8));
-        } catch (error) { /* browser storage full: skip saving */ }
+          if (forgets === forgetsBefore) localStorage.setItem(storageKey, canvas.toDataURL("image/webp", 0.8));
+        } catch (error) { /* browser storage full or refused: skip saving */ }
       }
     }
   } catch (error) { /* leave the file-type label in place */ }
   thumbnailBusy = false;
   loadNextThumbnail();
+}
+
+/**
+ * A design's preview from the device's own memory, which it can answer without
+ * taking the drive from the machine; null if it has none of the file at this size.
+ */
+async function deviceThumbnail(file) {
+  const response = await api("/api/display/thumb?path=" + encodeURIComponent(file.path) + "&size=" + file.size);
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("HTTP " + response.status);
+  const canvas = document.createElement("canvas");
+  paintFrame(canvas, { width: 72, height: 72, px: new Uint16Array(await response.arrayBuffer()) });
+  // The device bakes in a cream background: clear it, to match the other thumbnails in both themes.
+  const context = canvas.getContext("2d");
+  const image = context.getImageData(0, 0, canvas.width, canvas.height);
+  const pixels = new Uint32Array(image.data.buffer);
+  const background = pixels[0];
+  pixels.forEach((color, at) => {
+    if (color === background) pixels[at] = 0;
+  });
+  context.putImageData(image, 0, 0);
+  return canvas;
 }
 
 /** Draws an image centered in a canvas, scaled down to fit. */
@@ -3429,9 +3499,11 @@ async function moveInto(items, target) {
       api("/api/move?from=" + encodeURIComponent(item.path) + "&to=" + encodeURIComponent(to) + extra, { method: "POST" });
     try {
       let response = await move();
+      let replaced = false;
       if (response.status === 409 && !item.folder &&
           confirm(name + " is already in " + (target || "the top level") + ". Replace it?")) {
         response = await move("&replace=1");
+        replaced = true;
       } else if (response.status === 409) {
         failures.push(name + ": " + (item.folder ? "a folder with that name is already there" : "kept, not replaced"));
         continue;
@@ -3447,6 +3519,7 @@ async function moveInto(items, target) {
       if (selected && (selected.path === item.path || selected.path.startsWith(item.path + "/"))) {
         selected = { ...selected, path: to + selected.path.slice(item.path.length) };
       }
+      if (replaced) forgetFile(to);
     } catch (error) {
       failures.push(name + ": no connection");
     }
@@ -4513,7 +4586,17 @@ async function loadFiles() {
     for (const path of checkedPaths) {
       if (!files.some((file) => file.path === path)) checkedPaths.delete(path);
     }
+    // A cut-off list can't tell which files are gone.
+    if (!data.truncated) {
+      const present = new Set(files.map((file) => file.path + "|" + file.size));
+      forgetCached((key) => !present.has(key));
+    }
     renderList();
+    if (selectedReplaced) {
+      selectedReplaced = false;
+      const current = selected && files.find((file) => file.path === selected.path);
+      if (current) selectFile(current);
+    }
     byId("designCount").textContent = "· " + files.length + (data.truncated ? "+" : "");
   } catch (error) {
     showListError("Device unreachable.");
@@ -4696,7 +4779,8 @@ async function selectFile(file, row) {
   setPreviewMessage("Loading…");
   byId("downloadButton").classList.add("disabled");
   byId("deleteButton").disabled = false;
-  if (window.innerWidth < 900) byId("previewPanel").scrollIntoView({ behavior: "smooth" });
+  // Without a row nobody tapped: the preview is only being refreshed, so the page stays where it is.
+  if (row && window.innerWidth < 900) byId("previewPanel").scrollIntoView({ behavior: "smooth" });
 
   let result;
   try {
@@ -4796,6 +4880,8 @@ async function sendFile(file, path, replace, row, status) {
     if (response.ok) {
       status.className = "text-success";
       status.textContent = "Sent ✓";
+      const stored = await response.json().catch(() => ({}));
+      forgetFile(stored.path || path);
       return;
     }
     status.className = "text-error";
@@ -4987,7 +5073,13 @@ updateThemeButton();
 // =====================================================================
 
 loadStatus();
-setInterval(loadStatus, 15000);
+// Every request keeps the device's Wi-Fi fully awake for 10 seconds, so a tab nobody sees doesn't ask.
+setInterval(() => {
+  if (!document.hidden) loadStatus();
+}, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) loadStatus();
+});
 if (getAccessCode()) loadFiles();
 else showPairing();
 </script>
