@@ -144,6 +144,7 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 | --- | --- | --- |
 | Brother Innov-is 750E | ✅ Works | Waveshare ESP32-S3-Zero. Drive detection, sends from ZigZag Studio and the manager page, rescan after the stick reconnects, deletes. |
 | bernette b79 | ✅ Works | LilyGO T-Dongle-S3. Confirmed by a contributor: the board, Wi-Fi setup, uploads, deletes and the SD slot (issue #1). |
+| Brother Stellaire XJ1, XJ2 | ✅ Works | LilyGO T-Dongle-S3. Confirmed working by a contributor. |
 | (add yours) | | |
 
 Got it working, or not, on your machine? Please open an issue with the machine model, the board and what you saw. Every report helps the compatibility list.
