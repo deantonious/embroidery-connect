@@ -230,7 +230,7 @@ If your machine behaves differently, or you know the rule for one marked "advice
 
 - **Make a folder** with the folder button beside the search. Drag designs onto a folder, or select them and click **Move to…**.
 - **Rename a folder** with its pencil button.
-- **Delete a folder** with its trash button. If there are designs in it, the page says how many and asks first. The device keeps the folder if it holds more than the page showed, for example a design added in the meantime.
+- **Delete a folder** with its trash button. The page always asks first, and says how many designs are in it. The device keeps the folder if it holds more than the page showed, for example a design added in the meantime.
 - **Incoming folder**, at the bottom of the page, sets where designs from other apps go when the app names no folder. It has an **Incoming** badge in the list. Uploads from the web page go where **Send to** says instead.
 
 | New folder | Incoming folder |

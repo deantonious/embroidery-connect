@@ -3300,23 +3300,29 @@ async function deleteFiles(paths) {
 }
 
 /**
- * Deletes a folder. An empty one goes without asking, as nothing is lost. For
- * the rest the device is told how many files the user agreed to delete, and
- * keeps the folder if it holds anything else.
+ * Deletes a folder, always asking first. The device is told how many files the
+ * user agreed to delete, and keeps the folder if it holds anything else.
  */
 async function deleteFolder(path) {
   // Counted from everything on the device, as a search shows only some of it.
   const count = files.filter((file) => file.path.startsWith(path + "/")).length;
+  const hasFolders = !count && allFolders().some((folder) => folder.startsWith(path + "/"));
   const name = fileName(path);
   const remove = (extra) => api("/api/folder?path=" + encodeURIComponent(path) + extra, { method: "DELETE" });
-  if (count && !confirm("Delete the folder " + name + " and the " +
-      (count === 1 ? "design" : count + " designs") + " in it? This can't be undone.")) return;
+  let question = "Delete the empty folder " + name + "?";
+  if (count) {
+    question = "Delete the folder " + name + " and the " +
+      (count === 1 ? "design" : count + " designs") + " in it? This can't be undone.";
+  } else if (hasFolders) {
+    question = "Delete the folder " + name + " and the empty folders in it?";
+  }
+  if (!confirm(question)) return;
 
   let failure = "";
   try {
-    let response = await remove(count ? "&files=" + count : "");
-    if (!count && response.status === 409) {
-      if (!confirm(name + " has no designs, but there are empty folders or hidden files in it. Delete it with everything in it?")) return;
+    let response = await remove(count || hasFolders ? "&files=" + count : "");
+    if (!count && !hasFolders && response.status === 409) {
+      if (!confirm(name + " isn't empty: there are hidden files or folders in it that this page doesn't show. Delete it with everything in it?")) return;
       response = await remove("&files=0");
     }
     if (response.status === 409) {
