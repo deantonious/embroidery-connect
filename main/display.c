@@ -155,7 +155,6 @@ static void load_settings(void)
     }
     size_t size = sizeof(stored);
     if (nvs_get_blob(h, SHOW_KEY, &stored, &size) == ESP_OK && size == sizeof(stored)) {
-        show_upgrade(&stored);
         if (show_valid(&stored)) {
             s_settings = stored;
         }

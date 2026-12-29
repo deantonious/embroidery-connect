@@ -37,23 +37,6 @@ void show_defaults(show_settings_t *s, unsigned slide_s, unsigned dim_s)
     s->dim_s = dim_s;
 }
 
-/* Version 1 had no Wi-Fi page, so its order was a byte shorter. The padding before slide_s made up
-   for that: the size and everything from slide_s on are the same. */
-#define V1_PAGES 6
-_Static_assert(SHOW_PAGES == V1_PAGES + 1 && offsetof(show_settings_t, slide_s) == 16, "show_upgrade needs a change");
-
-void show_upgrade(show_settings_t *s)
-{
-    if (s->version != 1) {
-        return;
-    }
-    uint8_t *order = s->order;
-    size_t rest = offsetof(show_settings_t, color) - offsetof(show_settings_t, on) + 1;
-    memmove(order + SHOW_PAGES, order + V1_PAGES, rest);
-    order[V1_PAGES] = SHOW_WIFI;
-    s->version = SHOW_VERSION;
-}
-
 bool show_valid(const show_settings_t *s)
 {
     unsigned seen = 0;

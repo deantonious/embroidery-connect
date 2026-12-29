@@ -52,8 +52,6 @@ typedef struct {
 
 void show_defaults(show_settings_t *s, unsigned slide_s, unsigned dim_s);
 bool show_valid(const show_settings_t *s);
-/* Brings settings that an earlier version stored up to date. Check them with show_valid after it. */
-void show_upgrade(show_settings_t *s);
 
 /* The names of the settings, as the web API uses them, up to a NULL. */
 extern const char *const show_keys[];
