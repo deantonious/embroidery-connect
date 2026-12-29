@@ -1354,15 +1354,100 @@ static bool folder_is_empty(const char *full)
     return empty;
 }
 
-// DELETE /api/folder?path=<path>: removes an empty folder, never anything inside one.
+// Counts the files anywhere inside `path`, leaving out the hidden ones that /api/files doesn't
+// list either. Returns -1 when something in there can't be read or can't be reached.
+static int count_files(char *path, int depth)
+{
+    DIR *d = depth <= MAX_COMPONENTS ? opendir(path) : NULL;
+    if (!d) {
+        return -1;
+    }
+    size_t here = strlen(path);
+    struct dirent *e;
+    int count = 0;
+    while (count >= 0 && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        if (here + 1 + n >= PATH_BUF) {
+            count = -1;
+        } else if (e->d_type == DT_DIR) {
+            path[here] = '/';
+            memcpy(path + here + 1, e->d_name, n + 1);
+            int inside = count_files(path, depth + 1);
+            count = inside < 0 ? -1 : count + inside;
+            path[here] = 0;
+        } else if (e->d_name[0] != '.') {
+            count++;
+        }
+    }
+    closedir(d);
+    return count;
+}
+
+// Deletes a folder and everything in it. Stops at the first thing that can't be deleted.
+static bool remove_tree(char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) {
+        return false;
+    }
+    size_t here = strlen(path);
+    struct dirent *e;
+    bool ok = true;
+    while (ok && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        if (here + 1 + n >= PATH_BUF) {
+            ok = false;
+            break;
+        }
+        path[here] = '/';
+        memcpy(path + here + 1, e->d_name, n + 1);
+        ok = e->d_type == DT_DIR ? remove_tree(path) : unlink(path) == 0;
+        path[here] = 0;
+    }
+    closedir(d);
+    return ok && rmdir(path) == 0;
+}
+
+// Reads "files=<count>" into *files, or -1 when it isn't there. Returns false if it is no number.
+static __attribute__((noinline)) bool parse_expected_files(httpd_req_t *req, int *files)
+{
+    char query[QUERY_BUF], val[8];
+    *files = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = httpd_query_key_value(query, "files", val, sizeof(val));
+    if (err == ESP_ERR_NOT_FOUND) {
+        return true;
+    }
+    if (err != ESP_OK || !val[0] || strspn(val, "0123456789") != strlen(val)) {
+        return false;
+    }
+    *files = atoi(val);
+    return true;
+}
+
+// DELETE /api/folder?path=<path>[&files=<count>]: removes an empty folder. With files=, also one
+// that has things in it, but only if it holds exactly that many files: the caller says what the
+// user agreed to lose, so nothing goes that was added since or that the list didn't show.
 static esp_err_t folder_delete_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
         return reject_and_close(req, "401 Unauthorized", "access code required");
     }
     char rel[REL_MAX + 1];
+    int expected;
     if (!parse_folder_query(req, rel)) {
         return send_error(req, "400 Bad Request", "invalid path");
+    }
+    if (!parse_expected_files(req, &expected)) {
+        return send_error(req, "400 Bad Request", "invalid files count");
     }
     if (drive_take(true) != ESP_OK) {
         return send_drive_unavailable(req);
@@ -1371,15 +1456,19 @@ static esp_err_t folder_delete_handler(httpd_req_t *req)
     snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
     struct stat st;
     int result;
+    const char *conflict = "folder is not empty";
     // rmdir here is FatFs's unlink, which would delete a file too.
     if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) {
         result = 404;
-    } else if (!folder_is_empty(full)) {
+    } else if (expected < 0 && !folder_is_empty(full)) {
         result = 409;
-    } else if (rmdir(full) != 0 || storage_flush() != ESP_OK) {
-        result = 500;
+    } else if (expected >= 0 && count_files(full, count_components(rel)) != expected) {
+        result = 409;
+        conflict = "folder holds other files than expected";
     } else {
-        result = 204;
+        bool removed = expected < 0 ? rmdir(full) == 0 : remove_tree(full);
+        // Flushed even after a failure, which may have deleted some of the files.
+        result = storage_flush() == ESP_OK && removed ? 204 : 500;
     }
     bool changed = result == 204 || result == 500;
     drive_give(changed, NULL);
@@ -1390,7 +1479,7 @@ static esp_err_t folder_delete_handler(httpd_req_t *req)
         return send_error(req, "404 Not Found", "no such folder");
     }
     if (result == 409) {
-        return send_error(req, "409 Conflict", "folder is not empty");
+        return send_error(req, "409 Conflict", conflict);
     }
     if (result == 500) {
         return send_error(req, "500 Internal Server Error", "storage error");

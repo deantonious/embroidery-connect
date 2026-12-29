@@ -308,7 +308,7 @@ dialog p {
   margin: 0 0 14px;
 }
 
-/* A caption above its field, in the New folder dialog. */
+/* A caption above its field, in the New folder and Rename folder dialogs. */
 .dialog-field {
   display: block;
   margin-top: 10px;
@@ -1008,6 +1008,14 @@ select {
   background: var(--surface-soft);
 }
 
+.folder-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .folder-row b {
   flex: 1;
   min-width: 0;
@@ -1043,13 +1051,26 @@ select {
   font-weight: 600;
 }
 
-/* Keeps the name readable beside the badge on phones; the design count wraps instead. */
-.folder-row b:has(+ .badge) {
-  min-width: 6em;
+/* On phones the design count goes under the name, to leave room for the name and the buttons. */
+@media (max-width: 599px) {
+  .folder-label {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+
+  .folder-row b {
+    flex: 0 1 auto;
+  }
+
+  .folder-label .muted {
+    flex-basis: 100%;
+    font-size: 13px;
+  }
 }
 
-/* The trash button at the end of each design row and empty folder row. */
-button.row-delete {
+/* The trash button at the end of each row, and the pencil on folder rows. */
+button.row-delete,
+button.row-rename {
   flex: none;
   display: grid;
   padding: 6px;
@@ -1064,6 +1085,16 @@ button.row-delete:hover {
   color: var(--danger);
 }
 
+button.row-rename:hover {
+  background: var(--surface);
+  color: var(--accent);
+}
+
+button.row-rename + .row-delete {
+  margin-left: -8px;
+}
+
+.design-list.selecting .row-rename,
 .design-list.selecting .row-delete {
   display: none;
 }
@@ -1825,7 +1856,7 @@ footer .spacer {
   <form id="folderForm" method="dialog">
     <h2 id="folderTitle">New folder</h2>
     <label class="dialog-field"><span class="muted">Name</span><span class="name-field"><input id="folderName" autocomplete="off" spellcheck="false"></span></label>
-    <label class="dialog-field"><span class="muted">Inside</span><select id="folderParent"></select></label>
+    <label class="dialog-field" id="folderParentField"><span class="muted">Inside</span><select id="folderParent"></select></label>
     <div class="dialog-message" id="folderMessage" role="status"></div>
     <div class="dialog-buttons">
       <button type="button" class="secondary" id="folderCancel">Cancel</button>
@@ -3023,6 +3054,7 @@ const ICONS = {
   folder: '<svg class="folder-icon" aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" fill-opacity="0.15" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   bad: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.5 20h19zM12 10v4M12 17h.01"/></svg>',
   unsure: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01"/></svg>',
+  pencil: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>',
   trash: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
 };
 
@@ -3079,7 +3111,7 @@ function folderRow(folder, depth, open) {
   row.style.setProperty("--depth", depth);
   row.setAttribute("aria-expanded", open);
   makeClickable(row);
-  row.innerHTML = ICONS.chevron + ICONS.folder + '<b></b><span class="muted"></span>';
+  row.innerHTML = ICONS.chevron + ICONS.folder + '<span class="folder-label"><b></b><span class="muted"></span></span>';
   row.querySelector("b").textContent = fileName(folder.path);
   const totalSize = contents.reduce((sum, file) => sum + file.size, 0);
   row.querySelector(".muted").textContent = !contents.length ? "Empty" :
@@ -3087,16 +3119,20 @@ function folderRow(folder, depth, open) {
   if (incoming && folder.path.toLowerCase() === incoming.toLowerCase()) {
     row.querySelector("b").insertAdjacentHTML("afterend", '<span class="badge">Incoming</span>');
   }
-  if (!contents.length && !folder.folders.size) {
-    row.insertAdjacentHTML("beforeend", '<button class="row-delete">' + ICONS.trash + "</button>");
-    const deleteButton = row.querySelector(".row-delete");
-    deleteButton.title = "Delete " + fileName(folder.path);
-    deleteButton.setAttribute("aria-label", deleteButton.title);
-    deleteButton.onclick = (event) => {
+  const addButton = (className, icon, label, onClick) => {
+    const button = document.createElement("button");
+    button.className = className;
+    button.innerHTML = icon;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.onclick = (event) => {
       event.stopPropagation();
-      deleteFolder(folder.path);
+      onClick();
     };
-  }
+    row.appendChild(button);
+  };
+  addButton("row-rename", ICONS.pencil, "Rename " + fileName(folder.path), () => openFolderDialog(folder.path));
+  addButton("row-delete", ICONS.trash, "Delete " + fileName(folder.path), () => deleteFolder(folder.path));
   row.onclick = () => setFolderOpen(folder.path, !open);
 
   // The folder's checkbox checks or clears everything inside it.
@@ -3263,17 +3299,37 @@ async function deleteFiles(paths) {
   if (failures.length) alert("Some designs could not be deleted:\n" + failures.join("\n"));
 }
 
-/** Removes an empty folder. Nothing is lost, so it doesn't ask first. */
+/**
+ * Deletes a folder. An empty one goes without asking, as nothing is lost. For
+ * the rest the device is told how many files the user agreed to delete, and
+ * keeps the folder if it holds anything else.
+ */
 async function deleteFolder(path) {
+  // Counted from everything on the device, as a search shows only some of it.
+  const count = files.filter((file) => file.path.startsWith(path + "/")).length;
+  const name = fileName(path);
+  const remove = (extra) => api("/api/folder?path=" + encodeURIComponent(path) + extra, { method: "DELETE" });
+  if (count && !confirm("Delete the folder " + name + " and the " +
+      (count === 1 ? "design" : count + " designs") + " in it? This can't be undone.")) return;
+
   let failure = "";
   try {
-    const response = await api("/api/folder?path=" + encodeURIComponent(path), { method: "DELETE" });
-    if (!response.ok) failure = await errorText(response);
+    let response = await remove(count ? "&files=" + count : "");
+    if (!count && response.status === 409) {
+      if (!confirm(name + " has no designs, but there are empty folders or hidden files in it. Delete it with everything in it?")) return;
+      response = await remove("&files=0");
+    }
+    if (response.status === 409) {
+      failure = "it has other files in it than this page showed. Check the list and try again. " +
+        "If this keeps happening, delete the folder from a computer.";
+    } else if (!response.ok) {
+      failure = await errorText(response);
+    }
   } catch (error) {
     failure = "no connection";
   }
   await loadFiles();
-  if (failure) alert("Could not delete " + fileName(path) + ": " + failure);
+  if (failure) alert("Could not delete " + name + ": " + failure);
 }
 
 byId("selectAllButton").onclick = selectAllShown;
@@ -3601,10 +3657,20 @@ makeDropTarget(byId("listHeader"), "", "Drop to move to the top level");
 makeDropTarget(byId("selectionBar"), "", "Drop to move to the top level");
 
 // =====================================================================
-// New folders, and the folder for incoming designs
+// New and renamed folders, and the folder for incoming designs
 // =====================================================================
 
 const byteLength = (text) => new TextEncoder().encode(text).length;
+
+/** Makes the page follow a folder that now has another path. */
+function followFolder(from, to) {
+  const moved = (path) => (path === from || path.startsWith(from + "/") ? to + path.slice(from.length) : path);
+  const collapsed = [...collapsedFolders].map(moved);
+  collapsedFolders.clear();
+  collapsed.forEach((path) => collapsedFolders.add(path));
+  if (selected) selected = { ...selected, path: moved(selected.path) };
+  chosenDestination = moved(chosenDestination);
+}
 
 /** What the machine would make of designs in `folder`; "" if nothing is wrong. */
 function folderWarning(folder) {
@@ -3614,10 +3680,11 @@ function folderWarning(folder) {
 }
 
 const folderDialog = byId("folderDialog");
+let renamingFolder = null; // the folder the dialog renames; null when it makes a new one
 
 /** The path of the folder being typed. */
 function typedFolder() {
-  const parent = byId("folderParent").value;
+  const parent = renamingFolder === null ? byId("folderParent").value : folderOf(renamingFolder);
   return (parent ? parent + "/" : "") + byId("folderName").value.trim();
 }
 
@@ -3629,36 +3696,51 @@ function showFolderMessage(text, kind) {
 byId("folderName").oninput = byId("folderParent").onchange = () =>
   showFolderMessage(byId("folderName").value.trim() ? folderWarning(typedFolder()) : "", "text-warning");
 
-byId("newFolderButton").onclick = () => {
+/** Opens the dialog to rename the folder at `path`, or to make a new one. */
+function openFolderDialog(path = null) {
   if (!getAccessCode()) return showPairing();
+  renamingFolder = path;
+  byId("folderTitle").textContent = path === null ? "New folder" : "Rename folder";
+  byId("folderCreate").textContent = path === null ? "Create" : "Rename";
+  byId("folderParentField").classList.toggle("hidden", path !== null);
   const parents = byId("folderParent");
   parents.textContent = "";
   parents.add(new Option("Top level of the drive", ""));
   // A design still has to fit inside, so only folders less than three deep take another one.
   for (const folder of allFolders()) if (folder.split("/").length < 3) parents.add(new Option(folder, folder));
-  byId("folderName").value = "";
+  byId("folderName").value = path === null ? "" : fileName(path);
   byId("folderCreate").disabled = false;
   showFolderMessage("", "muted");
   folderDialog.showModal();
-  byId("folderName").focus();
-};
+  byId("folderName").select();
+}
+
+byId("newFolderButton").onclick = () => openFolderDialog();
 byId("folderCancel").onclick = () => folderDialog.close();
 
 byId("folderForm").onsubmit = async (event) => {
   event.preventDefault();
   const name = byId("folderName").value.trim();
   const path = typedFolder();
+  const renaming = renamingFolder;
+  if (path === renaming) return folderDialog.close();
+  const longestInside = renaming === null ? 0 : Math.max(0, ...[...files.map((file) => file.path), ...allFolders()]
+    .filter((inside) => inside.startsWith(renaming + "/")).map((inside) => byteLength(inside.slice(renaming.length))));
   let problem = !name ? "Type a name." :
     /^\.|\.$/.test(name) ? "A name can't start or end with a dot." :
     /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) ? 'A name can\'t use \\ / : * ? " < > or |' :
-    byteLength(path) > 95 ? "That name is too long." : "";
+    // Everything inside a renamed folder has to stay within the limit too.
+    longestInside + byteLength(path) > 95 ? "That name is too long." : "";
   if (problem) return showFolderMessage(problem, "text-error");
   byId("folderCreate").disabled = true;
   try {
-    const response = await api("/api/folder?path=" + encodeURIComponent(path), { method: "POST" });
+    const response = await api(renaming === null ? "/api/folder?path=" + encodeURIComponent(path)
+      : "/api/move?from=" + encodeURIComponent(renaming) + "&to=" + encodeURIComponent(path), { method: "POST" });
     if (response.status === 401) return folderDialog.close();
     if (!response.ok) {
       problem = response.status === 409 ? "There is already a folder with that name." : await errorText(response);
+    } else if (renaming !== null) {
+      followFolder(renaming, path);
     }
   } catch (error) {
     problem = "No connection to the device.";
@@ -3666,10 +3748,12 @@ byId("folderForm").onsubmit = async (event) => {
   byId("folderCreate").disabled = false;
   if (problem) return showFolderMessage(problem, "text-error");
   folderDialog.close();
-  // Show the new folder: no search or filter hiding it, and everything above it open.
-  byId("search").value = "";
-  showAffected = false;
-  path.split("/").forEach((part, depth, parts) => collapsedFolders.delete(parts.slice(0, depth + 1).join("/")));
+  if (renaming === null) {
+    // Show the new folder: no search or filter hiding it, and everything above it open.
+    byId("search").value = "";
+    showAffected = false;
+    path.split("/").forEach((part, depth, parts) => collapsedFolders.delete(parts.slice(0, depth + 1).join("/")));
+  }
   localStorage.setItem("ec-collapsed", JSON.stringify([...collapsedFolders]));
   await loadFiles();
   [...byId("designList").children].find((row) => row.dataset.path === path)?.scrollIntoView({ block: "nearest" });

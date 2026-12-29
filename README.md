@@ -57,7 +57,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
 - 🧭 **Knows where your machine looks.** Pick your machine on the web page and it warns you about designs in folders the machine may not open, and offers to move them. See [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
-- 🗂️ **Folders.** Make and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page). See [Folders](#folders).
+- 🗂️ **Folders.** Make, rename and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page). See [Folders](#folders).
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -229,7 +229,8 @@ If your machine behaves differently, or you know the rule for one marked "advice
 <img src="https://github.com/user-attachments/assets/bff3e087-550a-4ebb-86ec-a098cdc06a2e" width="560" alt="The design list with the Flowers folder marked Incoming and an empty Halloween folder with a delete button">
 
 - **Make a folder** with the folder button beside the search. Drag designs onto a folder, or select them and click **Move to…**.
-- **Delete a folder** with its trash button, which shows when the folder is empty. The device never deletes a folder that has something in it.
+- **Rename a folder** with its pencil button.
+- **Delete a folder** with its trash button. If there are designs in it, the page says how many and asks first. The device keeps the folder if it holds more than the page showed, for example a design added in the meantime.
 - **Incoming folder**, at the bottom of the page, sets where designs from other apps go when the app names no folder. It has an **Incoming** badge in the list. Uploads from the web page go where **Send to** says instead.
 
 | New folder | Incoming folder |
@@ -452,7 +453,7 @@ Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's
 | `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
 | `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 503, 500 |
 | `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 503, 500 |
-| `DELETE /api/folder?path=` | yes | Delete an empty folder; nothing inside a folder is ever deleted (409) | 204, 400, 401, 404, 409, 503, 500 |
+| `DELETE /api/folder?path=` | yes | Delete an empty folder (409 if it isn't). Add `&files=n` to delete a folder with everything in it, subfolders and hidden files too: `n` is the number of files `/api/files` lists inside it, and the answer is 409 with nothing deleted if the folder holds any other number | 204, 400, 401, 404, 409, 503, 500 |
 | `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 500 |
 | `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
 | `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
