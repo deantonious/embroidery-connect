@@ -11,6 +11,7 @@
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "http_api.h"
+#include "replace_guard.h"
 #include "status_led.h"
 #include "storage.h"
 #include "wifi_prov.h"
@@ -89,6 +90,8 @@ void app_main(void)
 
     err = storage_init();
     if (err == ESP_OK) {
+        // A replace cut off by a power loss is put right before anything else touches the files.
+        replace_guard_boot();
         // The info file is put back before the machine first sees the drive, so it never sees it change.
         device_info_restore();
         // Previews are read before the machine can see the drive, so it never loses it for them.

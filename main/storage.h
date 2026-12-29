@@ -54,6 +54,12 @@ bool storage_is_local(void);
 bool storage_usb_host_connected(void);
 // Only valid between storage_begin_local() and storage_end_local().
 esp_err_t storage_space(uint64_t *total_bytes, uint64_t *free_bytes);
+// The drive number FatFs knows the mounted volume by, or -1. For the few things the VFS can't do.
+// Only valid between storage_begin_local() and storage_end_local().
+int storage_fatfs_drive(void);
+// For a change made while the drive was taken only to read: the host gets the drive back with a
+// reconnect. Only valid between storage_begin_local() and storage_end_local().
+void storage_mark_changed(void);
 /**
  * @brief Sets or clears the FAT read-only attribute of a file at the top of the drive.
  *

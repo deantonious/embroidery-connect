@@ -293,7 +293,7 @@ The incoming folder doesn't apply to `.jef` files sent from Studio: Studio puts 
 
 Sticks and their access codes are saved in your browser's local storage on that computer. **Remove** forgets a stick.
 
-The stick answers cross-origin requests (CORS) so a page opened from disk can reach it. That has one consequence: while the 2-minute pairing window is open, any web page you have open can read the access code from `/api/status`. The window only opens after a physical press of the BOOT button and closes after 2 minutes or the first use of the code.
+The stick answers cross-origin requests (CORS) so a page opened from disk can reach it. That is why `/api/status` leaves the access code out when the request comes from another website. A page opened from disk still gets it while the 2-minute pairing window is open, and so can a website that hides where it is from (from a sandboxed frame). The window only opens after a physical press of the BOOT button and closes after 2 minutes or the first use of the code.
 
 Hosting the page on an HTTPS site won't work, because browsers block HTTPS pages from reaching plain-HTTP devices on your network. Open it from disk. Your browser may ask permission to access devices on your local network; allow it.
 
@@ -434,39 +434,42 @@ At power-on the device tries a card several times, also at a lower speed and wit
 - **Receive first, then write.** The whole upload is held in memory (PSRAM on the S3-Zero) and only when it has arrived completely is the drive taken from the machine. A dropped connection never touches the drive. If a file is too big for memory (a T-Dongle without PSRAM and a large file), it is streamed to the drive instead.
 - **Read-back check.** The saved file is read back and compared before `201` is returned. A mismatch restores the previous copy and returns `500`.
 - **One USB reconnect per burst.** After a change the drive stays with the stick for about 0.8 s; more changes in that time (several uploads or deletes in a row) reuse it. Then the stick unplugs and replugs itself once, so the machine rescans.
+- **Power cut while replacing.** Before an upload or a move replaces a file, the device notes which one. If power is lost in the middle, the next start finishes the job before the machine sees the drive: the name holds the complete old or new design, and a move that didn't happen leaves both files.
+- **Downloads.** A file that fits in memory is read first and the drive goes back to the machine before it is sent; a bigger one is sent while the device still holds the drive.
 - **Power cuts.** A file is not reported as saved before it is in flash or on the card. As on any FAT drive, pulling the plug in the middle of a write can still damage what is being written, including the folder or file table that lists the files. Don't unplug while the light says writing, and keep copies of your designs on a computer.
 - **No automatic format after first setup.** A blank stick formats itself once. After that, a volume that fails to mount is left alone: Wi-Fi and the web page keep running, the light is solid red, uploads return `503`, and `storageOk` is `false`. The web page then shows a **Format drive** button (also when the drive is FAT12), which calls `POST /api/format`.
 - **Power.** Wi-Fi transmit power is capped at 15 dBm (`EC_WIFI_MAX_TX_QDBM`) to ease the load on weak USB ports. `uptime` and `reset` in `/api/status` tell you whether a "disconnect" was really a restart (`brownout`, `panic`, `watchdog`).
 
 ## HTTP API
 
-Routes that need the access code expect it in the `X-Access-Code` header and answer `401` without it.
+Routes that need the access code expect it in the `X-Access-Code` header and answer `401` without it. After 10 wrong codes in a row from one address, that address gets `429` with a `Retry-After` header for a minute, whatever code it sends; then it has 10 more tries.
 
 Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's `Origin`), and `/api/*` and `/files` answer `OPTIONS` preflights with `204`, including Chrome's private-network preflight. This lets a page from another origin, such as [the manager page](#manager-page) opened from disk, call the API.
 
 | Route | Auth | Purpose | Main responses |
 | --- | --- | --- | --- |
+| `GET /` | no | The web page, sent gzip-compressed with an `ETag`; `304` when `If-None-Match` has it. During setup it redirects to `/setup` | 200, 302, 304 |
 | `GET /api/status` | no | Board, storage, network and reset info | 200 |
 | `GET /api/files` | yes | List files and free space (up to 500 entries, 3 levels deep), plus `folders` (up to 200, empty ones too, 3 levels deep) and `incoming` (the folder set with `/api/incoming`, empty when not set). `truncated` is `true` when either list was cut | 200, 500, 503 |
-| `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 503 |
-| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite. A path with no folder goes into the incoming folder when one is set, unless you add `&exact=1`. Answers `{"path":"...","size":n}` with the path the file was stored at | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
-| `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
-| `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 503, 500 |
-| `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 503, 500 |
-| `DELETE /api/folder?path=` | yes | Delete an empty folder (409 if it isn't). Add `&files=n` to delete a folder with everything in it, subfolders and hidden files too: `n` is the number of files `/api/files` lists inside it, and the answer is 409 with nothing deleted if the folder holds any other number | 204, 400, 401, 404, 409, 503, 500 |
-| `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 500 |
-| `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
-| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
-| `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |
-| `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401 |
-| `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401 |
-| `POST /api/machine?id=` | yes | Remember which machine the device is plugged into: up to 32 characters of `a-z`, `0-9` and `-`; an empty id clears it. The device only stores the id (the web page knows the machines). Answers `{"machine":"..."}`. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 500 |
-| `GET /api/display` | yes | What the screen shows: the settings below, `picture` (`true` if there is one) and `designs` (paths with a preview, newest first) | 200, 401, 404 (no screen) |
-| `POST /api/display?rotation=` | yes | Change one or more screen settings, in the address or as a form in the body; see below. `rotation` is `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200 (the settings), 400, 401, 404 (no screen), 500 |
-| `POST /api/display/preview` | yes | Draw one page without saving: `page` and `upright` (`0` or `1`), for a design also `design` (its path), `position` and `total`, and any settings to try. Answers 25,600 bytes: RGB565 pixels in little endian, 160x80, or 80x160 when upright | 200, 400, 401, 404 (no screen or design), 500 |
-| `GET /api/display/thumb?path=` | yes | A design's preview from the device's memory, 72x72 RGB565 in little endian. Doesn't take the drive from the machine | 200, 400, 401, 404 |
-| `POST /api/display/picture` | yes | The picture for the `picture` page: 51,200 bytes of RGB565 in little endian, 160x80 and then 80x160. A failed upload leaves no picture | 204, 400, 401, 404 (no screen), 500 |
-| `DELETE /api/display/picture` | yes | Remove the picture | 204, 401, 404 (no screen), 500 |
+| `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 429, 503, 500 |
+| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite. A path with no folder goes into the incoming folder when one is set, unless you add `&exact=1`. Answers `{"path":"...","size":n}` with the path the file was stored at | 201, 400, 401, 408, 409, 411, 413, 429, 503, 507, 500 |
+| `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 429, 503, 500 |
+| `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 429, 503, 500 |
+| `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 429, 503, 500 |
+| `DELETE /api/folder?path=` | yes | Delete an empty folder (409 if it isn't). Add `&files=n` to delete a folder with everything in it, subfolders and hidden files too: `n` is the number of files `/api/files` lists inside it, and the answer is 409 with nothing deleted if the folder holds any other number | 204, 400, 401, 404, 409, 429, 503, 500 |
+| `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 429, 500 |
+| `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 429, 503 |
+| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 429, 500 |
+| `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 429, 500 |
+| `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401, 429 |
+| `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 429 |
+| `POST /api/machine?id=` | yes | Remember which machine the device is plugged into: up to 32 characters of `a-z`, `0-9` and `-`; an empty id clears it. The device only stores the id (the web page knows the machines). Answers `{"machine":"..."}`. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 429, 500 |
+| `GET /api/display` | yes | What the screen shows: the settings below, `picture` (`true` if there is one) and `designs` (paths with a preview, newest first) | 200, 401, 404 (no screen), 429 |
+| `POST /api/display?rotation=` | yes | Change one or more screen settings, in the address or as a form in the body; see below. `rotation` is `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200 (the settings), 400, 401, 404 (no screen), 429, 500 |
+| `POST /api/display/preview` | yes | Draw one page without saving: `page` and `upright` (`0` or `1`), for a design also `design` (its path), `position` and `total`, and any settings to try. Answers 25,600 bytes: RGB565 pixels in little endian, 160x80, or 80x160 when upright | 200, 400, 401, 404 (no screen or design), 429, 500 |
+| `GET /api/display/thumb?path=` | yes | A design's preview from the device's memory, 72x72 RGB565 in little endian. Doesn't take the drive from the machine. With `&size=<bytes>`, answers 404 unless the preview was made from a file of that size | 200, 400, 401, 404, 429 |
+| `POST /api/display/picture` | yes | The picture for the `picture` page: 51,200 bytes of RGB565 in little endian, 160x80 and then 80x160. A failed upload leaves no picture | 204, 400, 401, 404 (no screen), 429, 500 |
+| `DELETE /api/display/picture` | yes | Remove the picture | 204, 401, 404 (no screen), 429, 500 |
 
 The screen settings of `/api/display`:
 
@@ -481,7 +484,7 @@ The screen settings of `/api/display`:
 | `text`, `color` | The label: up to 40 characters, and `teal`, `amber`, `pink`, `purple` or `white` |
 | `slide`, `dim` | Seconds per page (2 to 3600), and idle seconds before the screen dims (`0` for never) |
 
-`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `machine` (the id set with `/api/machine`, empty when not set), `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
+`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `machine` (the id set with `/api/machine`, empty when not set), `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up, and not for a request whose `Origin` is an `http` or `https` address other than the device's own. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
 
 `card` appears only on boards with a card slot: `state` is `none` (no card), `ready` (in use), `unreadable` (in the slot, but its file system can't be read) or `error` (a card seems to be there but does not respond; `storage` is then `Flash`). With `ready` and `unreadable` there is `size` in bytes, and `fs`: `FAT32`, `FAT16`, `FAT12`, `exFAT`, `NTFS`, `GPT`, `damaged FAT`, `no file system` or `read error`.
 
