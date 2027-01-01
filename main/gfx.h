@@ -27,10 +27,10 @@ typedef struct {
     uint8_t advance;
 } gfx_glyph_t;
 
-/* Glyphs for U+0020-007E, U+00A0-00FF, U+2026 and a "missing" box; or for '0'-'9' only. */
+/* Glyphs for U+0020-007E, U+00A0-00FF, U+2026 and a "missing" box; or for one run of characters up to '9'. */
 typedef struct {
     uint8_t cap_height;
-    uint8_t digits_only;
+    uint8_t first; /* of that run; 0 = the whole set */
     const gfx_glyph_t *glyphs;
     const uint8_t *bits;
 } gfx_font_t;
@@ -40,7 +40,7 @@ typedef struct {
     const uint8_t *bits;
 } gfx_icon_t;
 
-extern const gfx_font_t gfx_font_small, gfx_font_medium, gfx_font_digits;
+extern const gfx_font_t gfx_font_small, gfx_font_medium, gfx_font_digits, gfx_font_tiny;
 
 typedef enum { GFX_LEFT, GFX_CENTER } gfx_align_t;
 

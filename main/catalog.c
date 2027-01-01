@@ -1,6 +1,7 @@
 /*
  * The previews live in the "thumbs" partition, one 12 KB slot per design: the image, then the
  * metadata. The metadata's magic word is written last, so a power cut leaves a free slot.
+ * A picture for the screen takes the place of the last PICTURE_SLOTS slots while there is one.
  */
 #include "catalog.h"
 
@@ -29,11 +30,19 @@
 
 static const char *TAG = "catalog";
 
+// Follows the picture's pixels, and is written after them.
+typedef struct {
+    uint32_t magic;
+    uint32_t crc;
+} picture_mark_t;
+
 #define SLOT_SIZE     (12 * 1024)
 #define IMAGE_BYTES   (PREVIEW_SIZE * PREVIEW_SIZE * 2)
 #define META_OFFSET   IMAGE_BYTES
 #define META_MAGIC    0x54434345u // "ECCT"
 #define META_VERSION  2
+#define PICTURE_MAGIC 0x50434345u // "ECCP"
+#define PICTURE_SLOTS ((int)((CATALOG_PICTURE_BYTES + sizeof(picture_mark_t) + SLOT_SIZE - 1) / SLOT_SIZE))
 #define PATH_MAX_LEN  95
 #define WALK_PATH_BUF 160
 #define MAX_DEPTH     3
@@ -72,7 +81,9 @@ typedef struct {
 
 static const esp_partition_t *s_part;
 static const uint8_t *s_map;
-static int s_slots;
+static int s_slots;     // for previews
+static int s_all_slots; // and with those a picture takes
+static bool s_picture;
 
 // s_work serialises refresh and clear (the only writers of flash); s_lock guards what readers see
 // and is never held across file or flash access.
@@ -141,6 +152,21 @@ static void invalidate(int slot)
     }
 }
 
+static size_t picture_base(void)
+{
+    return (size_t)(s_all_slots - PICTURE_SLOTS) * SLOT_SIZE;
+}
+
+static bool picture_valid(void)
+{
+    if (s_all_slots <= PICTURE_SLOTS) {
+        return false;
+    }
+    const uint8_t *picture = s_map + picture_base();
+    const picture_mark_t *mark = (const picture_mark_t *)(picture + CATALOG_PICTURE_BYTES);
+    return mark->magic == PICTURE_MAGIC && mark->crc == esp_rom_crc32_le(0, picture, CATALOG_PICTURE_BYTES);
+}
+
 esp_err_t catalog_init(void)
 {
     s_work = xSemaphoreCreateMutex();
@@ -163,7 +189,9 @@ esp_err_t catalog_init(void)
         return err;
     }
     s_map = map;
-    s_slots = slots;
+    s_all_slots = slots;
+    s_picture = picture_valid();
+    s_slots = s_picture ? slots - PICTURE_SLOTS : slots;
     for (int i = 0; i < s_slots; i++) {
         const meta_t *m = slot_meta(i);
         if (!meta_valid(m)) {
@@ -544,6 +572,123 @@ bool catalog_space(uint64_t *total, uint64_t *free_bytes)
     return known;
 }
 
+const uint16_t *catalog_picture(bool upright)
+{
+    if (!s_picture) {
+        return NULL;
+    }
+    return (const uint16_t *)(s_map + picture_base() + (upright ? CATALOG_PICTURE_BYTES / 2 : 0));
+}
+
+// How many slots there are for previews; those past the end are free by then.
+static void set_slots(int slots)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_slots = slots;
+    s_generation++;
+    xSemaphoreGive(s_lock);
+}
+
+// Moves the previews out of the slots the picture needs. They keep their place in the order, which
+// making them again would not. Without a free slot the oldest preview goes.
+static void clear_picture_slots(void)
+{
+    const int keep = s_all_slots - PICTURE_SLOTS;
+    for (int from = keep; from < s_all_slots; from++) {
+        if (s_seq[from] == 0) {
+            continue;
+        }
+        int to = -1;
+        for (int i = 0; i < keep; i++) {
+            if (s_seq[i] == 0) {
+                to = i;
+                break;
+            }
+            if (to < 0 || s_seq[i] < s_seq[to]) {
+                to = i;
+            }
+        }
+        const uint32_t seq = s_seq[from];
+        if (s_seq[to] < seq) {
+            if (s_seq[to] != 0) {
+                invalidate(to);
+            }
+            // A copy, as flash can't be read while it is written.
+            const meta_t meta = *slot_meta(from);
+            uint16_t *image = meta.has_image ? malloc(IMAGE_BYTES) : NULL;
+            if (image) {
+                memcpy(image, s_map + from * SLOT_SIZE, IMAGE_BYTES);
+            }
+            if ((image || !meta.has_image) && write_slot(to, &meta, image)) {
+                set_seq(to, seq);
+            }
+            free(image);
+        }
+        invalidate(from);
+    }
+}
+
+esp_err_t catalog_picture_begin(void)
+{
+    if (!s_work || s_all_slots <= PICTURE_SLOTS) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    xSemaphoreTake(s_work, portMAX_DELAY);
+    if (s_picture) {
+        s_picture = false;
+    } else if (s_slots == s_all_slots) {
+        clear_picture_slots();
+    }
+    set_slots(s_all_slots - PICTURE_SLOTS);
+    xSemaphoreGive(s_work);
+    return ESP_OK;
+}
+
+// The first chunk's erase also takes the old picture's first pixels, so its checksum no longer fits.
+esp_err_t catalog_picture_write(size_t offset, const void *data, size_t length)
+{
+    if (offset % CATALOG_PICTURE_CHUNK != 0 || length > CATALOG_PICTURE_CHUNK ||
+        offset + length > CATALOG_PICTURE_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = esp_partition_erase_range(s_part, picture_base() + offset, CATALOG_PICTURE_CHUNK);
+    return err == ESP_OK ? esp_partition_write(s_part, picture_base() + offset, data, length) : err;
+}
+
+esp_err_t catalog_picture_end(bool ok)
+{
+    esp_err_t err = ESP_OK;
+    if (ok) {
+        const picture_mark_t mark = {
+            .magic = PICTURE_MAGIC,
+            .crc = esp_rom_crc32_le(0, s_map + picture_base(), CATALOG_PICTURE_BYTES),
+        };
+        err = esp_partition_write(s_part, picture_base() + CATALOG_PICTURE_BYTES, &mark, sizeof(mark));
+        if (err == ESP_OK && !picture_valid()) {
+            err = ESP_ERR_INVALID_CRC;
+        }
+    }
+    xSemaphoreTake(s_work, portMAX_DELAY);
+    s_picture = ok && err == ESP_OK;
+    set_slots(s_picture ? s_all_slots - PICTURE_SLOTS : s_all_slots);
+    xSemaphoreGive(s_work);
+    return err;
+}
+
+esp_err_t catalog_picture_remove(void)
+{
+    if (!s_picture) {
+        return ESP_OK;
+    }
+    // Flash bits can be cleared without an erase.
+    const uint32_t zero = 0;
+    esp_err_t err = esp_partition_write(s_part, picture_base() + CATALOG_PICTURE_BYTES, &zero, sizeof(zero));
+    if (err == ESP_OK) {
+        catalog_picture_end(false);
+    }
+    return err;
+}
+
 #else
 
 esp_err_t catalog_init(void) { return ESP_OK; }
@@ -555,5 +700,10 @@ bool catalog_pending(void) { return false; }
 uint32_t catalog_generation(void) { return 0; }
 bool catalog_get(int index, catalog_entry_t *out) { (void)index; (void)out; return false; }
 bool catalog_space(uint64_t *total, uint64_t *free_bytes) { (void)total; (void)free_bytes; return false; }
+const uint16_t *catalog_picture(bool upright) { (void)upright; return NULL; }
+esp_err_t catalog_picture_begin(void) { return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t catalog_picture_write(size_t offset, const void *data, size_t length) { (void)offset; (void)data; (void)length; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t catalog_picture_end(bool ok) { (void)ok; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t catalog_picture_remove(void) { return ESP_ERR_NOT_SUPPORTED; }
 
 #endif

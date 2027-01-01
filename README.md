@@ -57,7 +57,7 @@ Plug the board into the machine's USB port and it shows up as an ordinary flash 
 - 📟 **Screen.** On the T-Dongle-S3, the LCD shows the status, access code, send progress and design previews. See [Screen](#screen).
 - 🧭 **Knows where your machine looks.** Pick your machine on the web page and it warns you about designs in folders the machine may not open, and offers to move them. See [Which folder does my machine read?](#which-folder-does-my-machine-read)
 - 📄 **Settings on the drive.** A read-only `DEVICE-INFO.TXT` at the top of the drive shows the device's web address, IP address, name, Wi-Fi network, board and firmware version, so a PC can find it without the network. It is rewritten only when one of those changes while the device is online, and put back at power-on, before the machine sees the drive, if it was deleted. It is left out of the web page's design list and the HTTP API.
-- 🗂️ **Folders.** Make and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page). See [Folders](#folders).
+- 🗂️ **Folders.** Make, rename and delete folders from the web page, and pick the folder that designs from other apps go to (**Incoming folder** at the bottom of the page). See [Folders](#folders).
 - 🖥️ **Manager page.** One HTML file to pair sticks, send designs and manage their files. See [Manager page](#manager-page).
 - 🧵 **Works with ZigZag Studio's "local connection".** Available on a ZigZag fork for now (see [Connect it to ZigZag Studio](#connect-it-to-zigzag-studio)). Without it, export the file and upload it with the web page or `curl`.
 
@@ -144,6 +144,7 @@ Legend: ✅ tested on hardware, 🧪 builds but nobody has run it on the board, 
 | --- | --- | --- |
 | Brother Innov-is 750E | ✅ Works | Waveshare ESP32-S3-Zero. Drive detection, sends from ZigZag Studio and the manager page, rescan after the stick reconnects, deletes. |
 | bernette b79 | ✅ Works | LilyGO T-Dongle-S3. Confirmed by a contributor: the board, Wi-Fi setup, uploads, deletes and the SD slot (issue #1). |
+| Brother Stellaire XJ1, XJ2 | ✅ Works | LilyGO T-Dongle-S3. Confirmed working by a contributor. |
 | (add yours) | | |
 
 Got it working, or not, on your machine? Please open an issue with the machine model, the board and what you saw. Every report helps the compatibility list.
@@ -211,6 +212,10 @@ The ⓘ button in the **Move to…** dialog shows your machine's rule. Nothing m
 | Brother Innov-is NS1750D, NS1850D, LB5000, LB5500, LB7000 | Top level or one folder deep | [Maker's support page](https://support.brother.com/g/b/faqend.aspx?c=us&lang=en&prod=hf_pe535eus&faqid=faqh00101509_000) |
 | Brother NV1200, NQ1600E, BP2100 | Top level or one folder deep | [Maker's manual](https://www.manualslib.com/manual/22121/Brother-Nv1200.html?page=176) |
 | Brother NV6000D, PR-620, PR650e | Folders, also folders inside folders | Maker's manuals: [PR-620](https://www.manualslib.com/manual/22136/Brother-Pr-620.html?page=134), [PR650e](https://www.manualslib.com/manual/976950/Brother-Pr650e.html?page=162), [NV6000D](https://www.manualslib.com/manual/22124/Brother-Nv6000d.html?page=267) |
+| Brother Innov-is I, Ie, NV6700D, XV8500D | Folders, also folders inside folders | Maker's manuals: [I](https://download.brother.com/welcome/doch000432/nv6000nv1ug04en.pdf#page=267), [Ie, NV6700D](https://www.manualslib.com/manual/671339/Brother-882-W04.html?page=257), [XV8500D](https://download.brother.com/welcome/doch100153/inovxv_om02en.pdf#page=223) |
+| Brother Luminaire XP1, XP2, XP3 | Folders, also folders inside folders | Maker's manuals: [XP1](https://download.brother.com/welcome/doch101447/xp1_omemb_04_en.pdf#page=120), [XP2](https://download.brother.com/welcome/doch102013/xp2_omemb02usca_en.pdf#page=120), [XP3](https://download.brother.com/welcome/doch102491/xp3_omemb01usca_en.pdf#page=109) |
+| Brother Stellaire XJ1, XJ2, XE1, XE2 | Folders, also folders inside folders | An owner confirmed folders inside folders; the maker's manuals only mention folders: [XJ1](https://download.brother.com/welcome/doch101717/882w70_om01en.pdf#page=152), [XJ2](https://download.brother.com/welcome/doch102769/882w73_om01en.pdf#page=156), [XE1](https://download.brother.com/welcome/doch101722/882w80_w82_om02en.pdf#page=82), [XE2](https://download.brother.com/welcome/doch102775/882w83_w85_om01en.pdf#page=84) |
+| Brother Aveneer EV1 | Folders, also folders inside folders | The [maker's manual](https://download.brother.com/welcome/doch103008/ev1om05usas_en.pdf#page=170) mentions folders; folders inside folders are assumed from the Stellaire |
 | Janome MC200E, MC230E, MC12000, MB-4, MB-4S | A folder inside `EMB`, such as `EMB/Embf` | Maker's instructions: [MC230E](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc230e.pdf), [MC12000](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc12k.pdf), [MB-4](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mb-4.pdf) |
 | Janome MC400E, MC500E | Top level, or a folder inside `EMB` | [Maker's instructions](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-500e.pdf) |
 | Janome MC15000, Skyline S9 | `EMB/Embf` or the top level | Maker's instructions: [MC15000](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-mc15k.pdf), [Skyline S9](https://janome.com/wp-content/uploads/2024/10/formatting-your-usb-stick-for-first-time-use-skys9.pdf) |
@@ -224,7 +229,8 @@ If your machine behaves differently, or you know the rule for one marked "advice
 <img src="https://github.com/user-attachments/assets/bff3e087-550a-4ebb-86ec-a098cdc06a2e" width="560" alt="The design list with the Flowers folder marked Incoming and an empty Halloween folder with a delete button">
 
 - **Make a folder** with the folder button beside the search. Drag designs onto a folder, or select them and click **Move to…**.
-- **Delete a folder** with its trash button, which shows when the folder is empty. The device never deletes a folder that has something in it.
+- **Rename a folder** with its pencil button.
+- **Delete a folder** with its trash button. The page always asks first, and says how many designs are in it. The device keeps the folder if it holds more than the page showed, for example a design added in the meantime.
 - **Incoming folder**, at the bottom of the page, sets where designs from other apps go when the app names no folder. It has an **Incoming** badge in the list. Uploads from the web page go where **Send to** says instead.
 
 | New folder | Incoming folder |
@@ -287,7 +293,7 @@ The incoming folder doesn't apply to `.jef` files sent from Studio: Studio puts 
 
 Sticks and their access codes are saved in your browser's local storage on that computer. **Remove** forgets a stick.
 
-The stick answers cross-origin requests (CORS) so a page opened from disk can reach it. That has one consequence: while the 2-minute pairing window is open, any web page you have open can read the access code from `/api/status`. The window only opens after a physical press of the BOOT button and closes after 2 minutes or the first use of the code.
+The stick answers cross-origin requests (CORS) so a page opened from disk can reach it. That is why `/api/status` leaves the access code out when the request comes from another website. A page opened from disk still gets it while the 2-minute pairing window is open, and so can a website that hides where it is from (from a sandboxed frame). The window only opens after a physical press of the BOOT button and closes after 2 minutes or the first use of the code.
 
 Hosting the page on an HTTPS site won't work, because browsers block HTTPS pages from reaching plain-HTTP devices on your network. Open it from disk. Your browser may ask permission to access devices on your local network; allow it.
 
@@ -334,9 +340,29 @@ The same screens have their own layout for a device that sits vertically:
 
 These pictures are rendered from the firmware's drawing code with made-up data, not photos of a device.
 
-### Rotating the screen
+### Customizing the screen
 
-To suit the way the device sits in your USB port, open its web page, press **Rotate screen** at the bottom, and pick one of four ways. The screen turns right away, and the device remembers the choice across restarts and Forget Wi-Fi.
+Open the device's web page and press **Customize screen** at the bottom. A preview, drawn by the device itself, shows what you get before you save. The device remembers it all across restarts and Forget Wi-Fi.
+
+Between transfers the screen goes through these pages. Tick the ones you want and put them in order:
+
+| Page | Shows | At first |
+| --- | --- | --- |
+| Access code | The code, the `.local` name and the IP address | on |
+| Storage and machine | Free space, number of designs, whether a machine is connected | on |
+| Designs | A preview with the name, size, stitches and thread colors | on |
+| Web page | A QR code that opens the device's web page | off |
+| Wi-Fi | How strong the signal is, the network's name, the `.local` name and the IP address | off |
+| Your text | Up to 40 characters on a colored patch, such as a name for the device | off |
+| Your picture | A picture that fills the screen, cropped to fit | off |
+
+For **Designs** you choose where they come from (the whole drive, only the top level, or one folder with or without the folders inside it), which ones (all, 3 each time the page comes round, or only the newest 1, 3, 5 or 10), the order, and what stands next to the picture. "Newest" goes by when the device first saw a design, as it has no clock; a design you move or rename counts as new.
+
+A page with nothing to show, such as an empty folder, is skipped. You can also set how long each page stays and when the screen dims.
+
+Your picture is kept in the device's own memory, not on the drive. While there is one, there is room for 5 fewer design previews.
+
+To suit the way the device sits in your USB port, pick one of four ways:
 
 | Choice | Rotation | USB plug |
 | --- | --- | --- |
@@ -358,13 +384,13 @@ When it shows what:
 | Joining Wi-Fi | **Joining Wi-Fi**, or **Wi-Fi failed** with the reason |
 | Otherwise | The slideshow |
 
-The slideshow goes round: the access code (with the `.local` name and IP address), then storage (free space, number of designs, whether a machine is connected), then up to three designs. Each later round shows the next designs. A design you have just sent is shown first. A design screen has a preview, the file name, the size in mm, stitches, a dot for each thread color and its position, such as 2/14; if the file can't be read, it shows the file type, "Can't preview" and the file size instead. Slideshow pages slide from one to the next.
+The slideshow is what you chose under [Customizing the screen](#customizing-the-screen). Unless you changed it, it goes round: the access code (with the `.local` name and IP address), then storage (free space, number of designs, whether a machine is connected), then up to three designs. Each later round shows the next designs. A design you have just sent is shown first. A design screen has a preview, the file name, the size in mm, stitches, a dot for each thread color and its position, such as 2/14; if the file can't be read, it shows the file type, "Can't preview" and the file size instead. Slideshow pages slide from one to the next, and a thin bar along the bottom fills up until the next one comes.
 
-> **The access code is always visible in the rotation.** Anyone who can see the screen and is on the same Wi-Fi could send or delete files.
+> **Unless you turn that page off, the access code is always in the rotation.** Anyone who can see the screen and is on the same Wi-Fi could send or delete files. With the page off, a press of BOOT still shows the code for 2 minutes.
 
 The setup QR code is small. The network name is next to it in case a phone can't scan it.
 
-The screen dims after 5 minutes without activity. Pressing BOOT, a transfer, a change of screen (other than the slideshow moving on) or a machine connecting or disconnecting wakes it. It stays bright during setup and pairing.
+The screen dims after 5 minutes without activity, unless you chose another time. Pressing BOOT, a transfer, a change of screen (other than the slideshow moving on) or a machine connecting or disconnecting wakes it. It stays bright during setup and pairing.
 
 ### Design previews
 
@@ -379,8 +405,8 @@ Under **Embroidery Connect** in `idf.py menuconfig`:
 | Option | Default | Does |
 | --- | --- | --- |
 | `EC_DISPLAY_ROTATION_CHOICE` | 0 | Screen rotation (0, 90, 180 or 270 degrees clockwise) until one is picked on the web page |
-| `EC_DISPLAY_SLIDE_S` | 5 | Seconds per slide (2 to 60) |
-| `EC_DISPLAY_DIM_AFTER_S` | 300 | Idle seconds before the screen dims to 10 % (0 = never) |
+| `EC_DISPLAY_SLIDE_S` | 5 | Seconds per slide (2 to 60) until it is set on the web page |
+| `EC_DISPLAY_DIM_AFTER_S` | 300 | Idle seconds before the screen dims to 10 % (0 = never) until it is set on the web page |
 
 ## TF card
 
@@ -408,36 +434,57 @@ At power-on the device tries a card several times, also at a lower speed and wit
 - **Receive first, then write.** The whole upload is held in memory (PSRAM on the S3-Zero) and only when it has arrived completely is the drive taken from the machine. A dropped connection never touches the drive. If a file is too big for memory (a T-Dongle without PSRAM and a large file), it is streamed to the drive instead.
 - **Read-back check.** The saved file is read back and compared before `201` is returned. A mismatch restores the previous copy and returns `500`.
 - **One USB reconnect per burst.** After a change the drive stays with the stick for about 0.8 s; more changes in that time (several uploads or deletes in a row) reuse it. Then the stick unplugs and replugs itself once, so the machine rescans.
+- **Power cut while replacing.** Before an upload or a move replaces a file, the device notes which one. If power is lost in the middle, the next start finishes the job before the machine sees the drive: the name holds the complete old or new design, and a move that didn't happen leaves both files.
+- **Downloads.** A file that fits in memory is read first and the drive goes back to the machine before it is sent; a bigger one is sent while the device still holds the drive.
 - **Power cuts.** A file is not reported as saved before it is in flash or on the card. As on any FAT drive, pulling the plug in the middle of a write can still damage what is being written, including the folder or file table that lists the files. Don't unplug while the light says writing, and keep copies of your designs on a computer.
 - **No automatic format after first setup.** A blank stick formats itself once. After that, a volume that fails to mount is left alone: Wi-Fi and the web page keep running, the light is solid red, uploads return `503`, and `storageOk` is `false`. The web page then shows a **Format drive** button (also when the drive is FAT12), which calls `POST /api/format`.
 - **Power.** Wi-Fi transmit power is capped at 15 dBm (`EC_WIFI_MAX_TX_QDBM`) to ease the load on weak USB ports. `uptime` and `reset` in `/api/status` tell you whether a "disconnect" was really a restart (`brownout`, `panic`, `watchdog`).
 
 ## HTTP API
 
-Routes that need the access code expect it in the `X-Access-Code` header and answer `401` without it.
+Routes that need the access code expect it in the `X-Access-Code` header and answer `401` without it. After 10 wrong codes in a row from one address, that address gets `429` with a `Retry-After` header for a minute, whatever code it sends; then it has 10 more tries.
 
 Responses carry CORS headers (`Access-Control-Allow-Origin` echoes the request's `Origin`), and `/api/*` and `/files` answer `OPTIONS` preflights with `204`, including Chrome's private-network preflight. This lets a page from another origin, such as [the manager page](#manager-page) opened from disk, call the API.
 
 | Route | Auth | Purpose | Main responses |
 | --- | --- | --- | --- |
+| `GET /` | no | The web page, sent gzip-compressed with an `ETag`; `304` when `If-None-Match` has it. During setup it redirects to `/setup` | 200, 302, 304 |
 | `GET /api/status` | no | Board, storage, network and reset info | 200 |
 | `GET /api/files` | yes | List files and free space (up to 500 entries, 3 levels deep), plus `folders` (up to 200, empty ones too, 3 levels deep) and `incoming` (the folder set with `/api/incoming`, empty when not set). `truncated` is `true` when either list was cut | 200, 500, 503 |
-| `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 503 |
-| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite. A path with no folder goes into the incoming folder when one is set, unless you add `&exact=1`. Answers `{"path":"...","size":n}` with the path the file was stored at | 201, 400, 401, 408, 409, 411, 413, 503, 507, 500 |
-| `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 503, 500 |
-| `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 503, 500 |
-| `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 503, 500 |
-| `DELETE /api/folder?path=` | yes | Delete an empty folder; nothing inside a folder is ever deleted (409) | 204, 400, 401, 404, 409, 503, 500 |
-| `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 500 |
-| `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 503 |
-| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 500 |
-| `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 500 |
-| `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401 |
-| `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401 |
-| `POST /api/machine?id=` | yes | Remember which machine the device is plugged into: up to 32 characters of `a-z`, `0-9` and `-`; an empty id clears it. The device only stores the id (the web page knows the machines). Answers `{"machine":"..."}`. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 500 |
-| `POST /api/display?rotation=` | yes | Rotate the screen: `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 404 (no screen), 500 |
+| `GET /files?path=...` | yes | Download a file (used by the web page's design previews) | 200, 400, 401, 404, 429, 503, 500 |
+| `POST /files?path=...` | yes | Upload a file; add `&replace=1` to overwrite. A path with no folder goes into the incoming folder when one is set, unless you add `&exact=1`. Answers `{"path":"...","size":n}` with the path the file was stored at | 201, 400, 401, 408, 409, 411, 413, 429, 503, 507, 500 |
+| `DELETE /files?path=...` | yes | Delete a file | 204, 400, 401, 404, 429, 503, 500 |
+| `POST /api/move?from=...&to=...` | yes | Move or rename a file or folder; folders missing from `to` are created. Answers 409 if `to` exists; add `&replace=1` to replace an existing file (never a folder). Answers `{"path":"..."}` | 200, 400, 401, 404, 409, 429, 503, 500 |
+| `POST /api/folder?path=` | yes | Make a folder, and any folders missing above it (at most 3 deep). Answers `{"path":"..."}` | 201, 400, 401, 409, 429, 503, 500 |
+| `DELETE /api/folder?path=` | yes | Delete an empty folder (409 if it isn't). Add `&files=n` to delete a folder with everything in it, subfolders and hidden files too: `n` is the number of files `/api/files` lists inside it, and the answer is 409 with nothing deleted if the folder holds any other number | 204, 400, 401, 404, 409, 429, 503, 500 |
+| `POST /api/incoming?folder=` | yes | Set the folder for uploads that name none: at most 3 deep and 60 bytes; an empty value clears it. It needn't exist yet, and follows a move or rename of it. Kept across restarts and Forget Wi-Fi. Answers `{"incoming":"..."}` | 200, 400, 401, 429, 500 |
+| `POST /api/rescan` | yes | Make the machine rescan (USB reconnect) | 204, 401, 429, 503 |
+| `POST /api/format?confirm=yes` | yes | Erase and re-create the internal drive (not for a TF card) | 200, 400, 401, 429, 500 |
+| `POST /api/format?confirm=erase-card` | yes | Erase an **unreadable** TF card and format it as FAT32 (FAT16 for small cards). Refused for a readable card or one with read errors. Can take minutes | 200, 400, 401, 429, 500 |
+| `POST /api/forget-wifi` | yes | Forget Wi-Fi and restart into setup | 202, 401, 429 |
+| `POST /api/hostname?name=` | yes | Rename the device (`<name>.local`); an empty name restores the default. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 429 |
+| `POST /api/machine?id=` | yes | Remember which machine the device is plugged into: up to 32 characters of `a-z`, `0-9` and `-`; an empty id clears it. The device only stores the id (the web page knows the machines). Answers `{"machine":"..."}`. Kept across restarts and Forget Wi-Fi | 200, 400, 401, 429, 500 |
+| `GET /api/display` | yes | What the screen shows: the settings below, `picture` (`true` if there is one) and `designs` (paths with a preview, newest first) | 200, 401, 404 (no screen), 429 |
+| `POST /api/display?rotation=` | yes | Change one or more screen settings, in the address or as a form in the body; see below. `rotation` is `0`, `90`, `180` or `270` degrees clockwise. Kept across restarts and Forget Wi-Fi | 200 (the settings), 400, 401, 404 (no screen), 429, 500 |
+| `POST /api/display/preview` | yes | Draw one page without saving: `page` and `upright` (`0` or `1`), for a design also `design` (its path), `position` and `total`, and any settings to try. Answers 25,600 bytes: RGB565 pixels in little endian, 160x80, or 80x160 when upright | 200, 400, 401, 404 (no screen or design), 429, 500 |
+| `GET /api/display/thumb?path=` | yes | A design's preview from the device's memory, 72x72 RGB565 in little endian. Doesn't take the drive from the machine. With `&size=<bytes>`, answers 404 unless the preview was made from a file of that size | 200, 400, 401, 404, 429 |
+| `POST /api/display/picture` | yes | The picture for the `picture` page: 51,200 bytes of RGB565 in little endian, 160x80 and then 80x160. A failed upload leaves no picture | 204, 400, 401, 404 (no screen), 429, 500 |
+| `DELETE /api/display/picture` | yes | Remove the picture | 204, 401, 404 (no screen), 429, 500 |
 
-`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `machine` (the id set with `/api/machine`, empty when not set), `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
+The screen settings of `/api/display`:
+
+| Setting | Value |
+| --- | --- |
+| `pages` | `code`, `storage`, `design`, `address`, `wifi`, `label` and `picture` in the order shown, separated by commas, with a `-` in front of a page that is off. Pages left out are off |
+| `from`, `inside` | The designs' folder: `*` for the whole drive, empty for the top level, or a path; `1` to include the folders inside it |
+| `newest` | How many of the newest designs to show, all of them every round. `0` for all designs, 3 a round |
+| `order` | `new` (newest first), `name` or `shuffle` |
+| `fresh` | `1` to show a design as soon as it is sent |
+| `details` | What stands next to a design: any of `name`, `size`, `stitches` and `colors`, separated by commas |
+| `text`, `color` | The label: up to 40 characters, and `teal`, `amber`, `pink`, `purple` or `white` |
+| `slide`, `dim` | Seconds per page (2 to 3600), and idle seconds before the screen dims (`0` for never) |
+
+`GET /api/status` returns `board`, `storage`, `storageOk`, `fs` (`FAT12`, `FAT16`, `FAT32`, `exFAT` or `unknown`), `formatRecommended` (`true` when the internal drive is FAT12), `ip`, `name`, `hostname`, `machine` (the id set with `/api/machine`, empty when not set), `usbHost`, `busy` (the drive is away from the machine, including the short wait and reconnect after a change), `uptime` (seconds), `reset` (why the stick last started: `power-on`, `brownout`, `panic`, `watchdog`, `software` or `other`), `net` (`setup`, `connecting` or `online`) and `pairing` (`true` while the pairing window is open). `code` is included only while `pairing` is `true` or the setup network is up, and not for a request whose `Origin` is an `http` or `https` address other than the device's own. `wifiError` appears after a failed join. `rotation` (the screen's, in degrees) appears only on boards with a screen.
 
 `card` appears only on boards with a card slot: `state` is `none` (no card), `ready` (in use), `unreadable` (in the slot, but its file system can't be read) or `error` (a card seems to be there but does not respond; `storage` is then `Flash`). With `ready` and `unreadable` there is `size` in bytes, and `fs`: `FAT32`, `FAT16`, `FAT12`, `exFAT`, `NTFS`, `GPT`, `damaged FAT`, `no file system` or `read error`.
 

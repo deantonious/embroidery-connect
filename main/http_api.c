@@ -18,6 +18,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
@@ -29,6 +30,8 @@
 #include "device_info.h"
 #include "display.h"
 #include "http_api.h"
+#include "replace_guard.h"
+#include "replace_recover.h"
 #include "status_led.h"
 #include "storage.h"
 #include "wifi_prov.h"
@@ -42,6 +45,7 @@
 #define PATH_BUF          160
 #define QUERY_BUF         320
 #define MOVE_QUERY_BUF    640 // two paths, each byte of which may arrive as %XX
+#define DISPLAY_BODY_MAX  1024
 #define MAX_UPLOAD        8388608u
 #define SPARE_BYTES       (16u * 1024u)
 #define DRAIN_CHUNK       512
@@ -54,17 +58,20 @@
 #define RAM_BUFFER_MARGIN (64u * 1024u)
 #define VERIFY_CHUNK      4096
 #define MAX_STALLS        20
+#define GUESSERS          8
+#define GUESS_LIMIT       10
+#define GUESS_LOCKOUT_US  (60LL * 1000000LL)
 #define PREVIEW_BUDGET_MS 1500
 #define MAX_LIST          500
 #define MAX_FOLDER_LIST   200
 #define INCOMING_MAX      60 // leaves room for a file name within REL_MAX
 #define MAX_DEPTH         3
 #define LIST_CAP_LIMIT    (160u * 1024u)
-#define TEMP_FILE         STORAGE_MOUNT "/.ec-upload.tmp"
-#define OLD_FILE          STORAGE_MOUNT "/.ec-replaced.tmp"
+#define TEMP_FILE         STORAGE_MOUNT "/" REPLACE_TEMP_NAME
+#define OLD_FILE          STORAGE_MOUNT "/" REPLACE_OLD_NAME
 
-extern const char index_html_start[] asm("_binary_index_html_start");
-extern const char index_html_end[] asm("_binary_index_html_end");
+extern const uint8_t index_gz_start[] asm("_binary_index_html_gz_start");
+extern const uint8_t index_gz_end[] asm("_binary_index_html_gz_end");
 
 static const char *TAG = "http_api";
 
@@ -73,6 +80,17 @@ static char s_machine[MACHINE_MAX + 1]; // the page knows what the id stands for
 static char s_incoming[INCOMING_MAX + 1]; // where uploads that name no folder go; "" for the top level
 static bool s_temp_checked;
 static atomic_llong s_pairing_end_us;
+static char s_page_etag[11]; // quoted CRC32 of the compressed page
+
+// An address that sent wrong codes. Only the server task uses these.
+typedef struct {
+    uint8_t addr[16]; // IPv4 as ::ffff:a.b.c.d
+    int wrong;        // in a row
+    int64_t locked_until_us;
+    int64_t used_us;  // 0: the entry is free
+} guesser_t;
+
+static guesser_t s_guessers[GUESSERS];
 
 typedef struct {
     size_t received;
@@ -203,22 +221,90 @@ static void close_pairing_soon(void)
     }
 }
 
+static bool peer_address(httpd_req_t *req, uint8_t addr[16])
+{
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&peer, &len) != 0) {
+        return false;
+    }
+    // The server's socket is IPv6 where the build has it, with IPv4 callers mapped into it.
+#if CONFIG_LWIP_IPV6
+    if (peer.ss_family == AF_INET6) {
+        memcpy(addr, &((struct sockaddr_in6 *)&peer)->sin6_addr, 16);
+        return true;
+    }
+#endif
+    if (peer.ss_family != AF_INET) {
+        return false;
+    }
+    memset(addr, 0, 10);
+    addr[10] = addr[11] = 0xFF;
+    memcpy(addr + 12, &((struct sockaddr_in *)&peer)->sin_addr, 4);
+    return true;
+}
+
+// The entry of the address the request came from. With add, one is made for it in the place of the
+// address heard from least recently; without, NULL when it has none.
+static guesser_t *guesser(httpd_req_t *req, bool add)
+{
+    uint8_t addr[16];
+    if (!peer_address(req, addr)) {
+        return NULL;
+    }
+    guesser_t *oldest = &s_guessers[0];
+    for (int i = 0; i < GUESSERS; i++) {
+        guesser_t *g = &s_guessers[i];
+        if (g->used_us && memcmp(g->addr, addr, sizeof(addr)) == 0) {
+            g->used_us = esp_timer_get_time();
+            return g;
+        }
+        if (g->used_us < oldest->used_us) {
+            oldest = g;
+        }
+    }
+    if (!add) {
+        return NULL;
+    }
+    *oldest = (guesser_t){.used_us = esp_timer_get_time()};
+    memcpy(oldest->addr, addr, sizeof(addr));
+    return oldest;
+}
+
+// Seconds until the caller's codes are looked at again; 0 when they are now.
+static int lockout_seconds_left(httpd_req_t *req)
+{
+    guesser_t *g = guesser(req, false);
+    long long left = g ? g->locked_until_us - esp_timer_get_time() : 0;
+    return left > 0 ? (int)((left + 999999) / 1000000) : 0;
+}
+
 static bool authorized(httpd_req_t *req)
 {
     size_t n = httpd_req_get_hdr_value_len(req, "X-Access-Code");
-    if (n != CODE_LEN) {
+    // A request without a code is not a guess.
+    if (n == 0 || lockout_seconds_left(req) > 0) {
         return false;
     }
     char given[CODE_LEN + 1];
-    if (httpd_req_get_hdr_value_str(req, "X-Access-Code", given, sizeof(given)) != ESP_OK) {
-        return false;
+    uint8_t diff = 1;
+    if (n == CODE_LEN && httpd_req_get_hdr_value_str(req, "X-Access-Code", given, sizeof(given)) == ESP_OK) {
+        diff = 0;
+        for (int i = 0; i < CODE_LEN; i++) {
+            diff |= (uint8_t)(given[i] ^ s_code[i]);
+        }
     }
-    uint8_t diff = 0;
-    for (int i = 0; i < CODE_LEN; i++) {
-        diff |= (uint8_t)(given[i] ^ s_code[i]);
-    }
+    guesser_t *g = guesser(req, diff != 0);
     if (diff != 0) {
+        if (g && ++g->wrong >= GUESS_LIMIT) {
+            g->wrong = 0;
+            g->locked_until_us = esp_timer_get_time() + GUESS_LOCKOUT_US;
+            ESP_LOGW(TAG, "too many wrong codes from one address, ignoring it for a while");
+        }
         return false;
+    }
+    if (g) {
+        g->wrong = 0;
     }
     close_pairing_soon();
     return true;
@@ -286,6 +372,21 @@ static esp_err_t reject_and_close(httpd_req_t *req, const char *status, const ch
     return ESP_FAIL;
 }
 
+// The answer to a request that authorized() turned down.
+static esp_err_t reject_unauthorized(httpd_req_t *req)
+{
+    int wait = lockout_seconds_left(req);
+    if (wait == 0) {
+        return reject_and_close(req, "401 Unauthorized", "access code required");
+    }
+    char seconds[8]; // in use until the response is sent
+    snprintf(seconds, sizeof(seconds), "%d", wait);
+    httpd_resp_set_hdr(req, "Retry-After", seconds);
+    // Without this a page on another origin can't read the header.
+    httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "Retry-After");
+    return reject_and_close(req, "429 Too Many Requests", "too many wrong codes, wait a minute");
+}
+
 static esp_err_t send_no_content(httpd_req_t *req)
 {
     add_cors(req);
@@ -332,15 +433,29 @@ static esp_err_t send_drive_unavailable(httpd_req_t *req)
     return send_error(req, "503 Service Unavailable", storage_ok() ? "drive busy" : "storage error");
 }
 
-static void drop_stale_temp(void)
+// Finishes a replace that was cut off. False when that failed: nothing may be deleted then, as
+// two names may still share one file's data.
+static bool recover_pending(void)
 {
-    if (s_temp_checked) {
-        return;
+    replace_result_t result = replace_guard_recover();
+    if (result == REPLACE_RECOVERED) {
+        storage_mark_changed();
     }
-    s_temp_checked = true;
-    if (unlink(TEMP_FILE) == 0) {
-        ESP_LOGW(TAG, "removed stale upload temp file");
+    return result != REPLACE_FAILED;
+}
+
+static bool drop_stale_temp(void)
+{
+    if (!recover_pending()) {
+        return false;
     }
+    if (!s_temp_checked) {
+        s_temp_checked = true;
+        if (unlink(TEMP_FILE) == 0) {
+            ESP_LOGW(TAG, "removed stale upload temp file");
+        }
+    }
+    return true;
 }
 
 static int hex_val(char c)
@@ -658,7 +773,9 @@ static int stream_body(httpd_req_t *req, int fd, size_t len, upload_ctx_t *ctx)
 static int store_upload(httpd_req_t *req, const char *rel, bool replace, size_t len, const uint8_t *ram,
                         upload_ctx_t *ctx)
 {
-    drop_stale_temp();
+    if (!drop_stale_temp()) {
+        return 500;
+    }
 
     char full[PATH_BUF];
     snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
@@ -699,8 +816,9 @@ static int store_upload(httpd_req_t *req, const char *rel, bool replace, size_t 
     }
     // FAT rename can't overwrite, so the old copy is set aside rather than deleted until the
     // new one is in place: a power cut at any step leaves at least one complete design.
-    bool set_aside = false;
+    bool set_aside = false, noted = false;
     if (code == 201 && exists) {
+        noted = replace_guard_begin(rel, NULL);
         remove(OLD_FILE);
         set_aside = rename(full, OLD_FILE) == 0;
         if (!set_aside) {
@@ -737,24 +855,44 @@ static int store_upload(httpd_req_t *req, const char *rel, bool replace, size_t 
             rename(OLD_FILE, full);
         }
     }
-    if (code != 201) {
-        remove(TEMP_FILE);
-    }
-    // The design itself is safe by now if code is 201; this is only the clean-up.
-    if (storage_flush() != ESP_OK) {
+    // The design itself is safe by now if code is 201; the rest is only the clean-up.
+    bool flushed = storage_flush() == ESP_OK;
+    if (!flushed) {
         ESP_LOGW(TAG, "could not flush after storing %s", rel);
+    }
+    bool settled = true;
+    if (noted) {
+        // After a failure a rename may have stopped halfway, which recovery sorts out.
+        if (code == 201 && flushed) {
+            replace_guard_done();
+        } else {
+            settled = recover_pending();
+        }
+    }
+    if (code != 201 && settled) {
+        remove(TEMP_FILE);
+        if (storage_flush() != ESP_OK) {
+            ESP_LOGW(TAG, "could not flush after storing %s", rel);
+        }
     }
     return code;
 }
 
-// Returns 0 when the whole body is in *out, else the status code for the failure.
-static int receive_body(httpd_req_t *req, size_t len, uint8_t **out, upload_ctx_t *ctx)
+// Room for a whole file, or NULL when it has to go through in pieces.
+static uint8_t *alloc_whole(size_t len)
 {
     uint8_t *ram = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
     if (!ram && len <= RAM_BUFFER_MAX &&
         heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= len + RAM_BUFFER_MARGIN) {
         ram = heap_caps_malloc(len, MALLOC_CAP_8BIT);
     }
+    return ram;
+}
+
+// Returns 0 when the whole body is in *out, else the status code for the failure.
+static int receive_body(httpd_req_t *req, size_t len, uint8_t **out, upload_ctx_t *ctx)
+{
+    uint8_t *ram = alloc_whole(len);
     if (!ram) {
         *out = NULL;
         return 0;
@@ -786,7 +924,7 @@ static int receive_body(httpd_req_t *req, size_t len, uint8_t **out, upload_ctx_
 static esp_err_t upload_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
 
     size_t len = req->content_len;
@@ -867,7 +1005,7 @@ static esp_err_t upload_handler(httpd_req_t *req)
 static esp_err_t delete_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char rel[REL_MAX + 1];
     if (!parse_query(req, rel, sizeof(rel), NULL, NULL)) {
@@ -881,7 +1019,9 @@ static esp_err_t delete_handler(httpd_req_t *req)
     snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
     struct stat st;
     int result;
-    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (!recover_pending()) {
+        result = 500;
+    } else if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
         result = 404;
     } else if (unlink(full) != 0 || storage_flush() != ESP_OK) {
         result = 500;
@@ -903,11 +1043,19 @@ static esp_err_t delete_handler(httpd_req_t *req)
     return send_no_content(req);
 }
 
-// Reading only, so the drive goes straight back to the machine without a USB reconnect.
+static void set_download_headers(httpd_req_t *req)
+{
+    add_cors(req);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+}
+
+// Reading only, so the drive goes straight back to the machine without a USB reconnect. A file
+// that fits in memory is read first, so a slow receiver doesn't keep the drive from the machine.
 static esp_err_t download_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char rel[REL_MAX + 1];
     if (!parse_query(req, rel, sizeof(rel), NULL, NULL)) {
@@ -923,6 +1071,23 @@ static esp_err_t download_handler(httpd_req_t *req)
         drive_give(false, NULL);
         return send_error(req, "404 Not Found", "no such file");
     }
+    struct stat st;
+    size_t len = fstat(fd, &st) == 0 ? (size_t)st.st_size : SIZE_MAX;
+    uint8_t *whole = len > 0 && len != SIZE_MAX ? alloc_whole(len) : NULL;
+    if (whole || len == 0) {
+        bool complete = len == 0 || read_full(fd, whole, len) == len;
+        close(fd);
+        drive_give(false, NULL);
+        esp_err_t sent;
+        if (complete) {
+            set_download_headers(req);
+            sent = httpd_resp_send(req, len ? (const char *)whole : "", len);
+        } else {
+            sent = send_error(req, "500 Internal Server Error", "storage error");
+        }
+        free(whole);
+        return sent;
+    }
     size_t cap;
     uint8_t *buf = alloc_chunk(SEND_CHUNK, &cap);
     if (!buf) {
@@ -930,9 +1095,7 @@ static esp_err_t download_handler(httpd_req_t *req)
         drive_give(false, NULL);
         return send_error(req, "500 Internal Server Error", "out of memory");
     }
-    add_cors(req);
-    httpd_resp_set_type(req, "application/octet-stream");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    set_download_headers(req);
     esp_err_t err = ESP_OK;
     ssize_t n;
     while ((n = read(fd, buf, cap)) > 0) {
@@ -1063,7 +1226,7 @@ static void list_walk(listing_t *l, listing_t *folders, char *path, int depth)
 static esp_err_t files_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     if (drive_take(false) != ESP_OK) {
         return send_drive_unavailable(req);
@@ -1179,11 +1342,17 @@ static __attribute__((noinline)) bool parse_move_query(httpd_req_t *req, char *f
 // Moves the file src over the existing file dst. Returns false with both designs where they were.
 static bool move_over_file(const char *src, const char *dst)
 {
-    drop_stale_temp();
+    if (!drop_stale_temp()) {
+        return false;
+    }
     // FAT rename can't overwrite, so the target is set aside rather than deleted until the
     // move is safely in flash: a power cut at any step leaves both designs complete.
+    bool noted = replace_guard_begin(dst + strlen(STORAGE_MOUNT) + 1, src + strlen(STORAGE_MOUNT) + 1);
     remove(OLD_FILE);
     if (rename(dst, OLD_FILE) != 0) {
+        if (noted) {
+            recover_pending();
+        }
         return false;
     }
     bool placed = rename(src, dst) == 0;
@@ -1197,8 +1366,16 @@ static bool move_over_file(const char *src, const char *dst)
         remove(OLD_FILE);
     }
     // The outcome is settled by now; this is only the clean-up.
-    if (storage_flush() != ESP_OK) {
+    bool flushed = storage_flush() == ESP_OK;
+    if (!flushed) {
         ESP_LOGW(TAG, "could not flush after moving to %s", dst);
+    }
+    if (noted) {
+        if (good && flushed) {
+            replace_guard_done();
+        } else {
+            recover_pending();
+        }
     }
     return good;
 }
@@ -1224,7 +1401,7 @@ static void follow_incoming(const char *from, const char *to)
 static esp_err_t move_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char from[REL_MAX + 1], to[REL_MAX + 1];
     bool replace = false;
@@ -1249,7 +1426,9 @@ static esp_err_t move_handler(httpd_req_t *req)
     bool over_file = false;
     int result = 200;
     const char *msg = "storage error";
-    if (stat(src, &src_st) != 0 || !(S_ISREG(src_st.st_mode) || S_ISDIR(src_st.st_mode))) {
+    if (!recover_pending()) {
+        result = 500;
+    } else if (stat(src, &src_st) != 0 || !(S_ISREG(src_st.st_mode) || S_ISDIR(src_st.st_mode))) {
         result = 404;
         msg = "no such file or folder";
     } else if (S_ISREG(src_st.st_mode) && !path_is_valid(to)) {
@@ -1292,6 +1471,7 @@ static esp_err_t move_handler(httpd_req_t *req)
     }
     if (S_ISDIR(src_st.st_mode)) {
         follow_incoming(from, to);
+        display_follow_folder(from, to);
     }
     return send_string(req, "200 OK", "path", to);
 }
@@ -1307,7 +1487,7 @@ static bool parse_folder_query(httpd_req_t *req, char *rel)
 static esp_err_t folder_create_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char rel[REL_MAX + 1];
     if (!parse_folder_query(req, rel)) {
@@ -1352,15 +1532,101 @@ static bool folder_is_empty(const char *full)
     return empty;
 }
 
-// DELETE /api/folder?path=<path>: removes an empty folder, never anything inside one.
+// Counts the files anywhere inside `path`, leaving out what /api/files doesn't list either: hidden
+// files and everything in hidden folders. Returns -1 when something in there can't be read or can't
+// be reached.
+static int count_files(char *path, int depth)
+{
+    DIR *d = depth <= MAX_COMPONENTS ? opendir(path) : NULL;
+    if (!d) {
+        return -1;
+    }
+    size_t here = strlen(path);
+    struct dirent *e;
+    int count = 0;
+    while (count >= 0 && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        if (here + 1 + n >= PATH_BUF) {
+            count = -1;
+        } else if (e->d_type == DT_DIR && e->d_name[0] != '.') {
+            path[here] = '/';
+            memcpy(path + here + 1, e->d_name, n + 1);
+            int inside = count_files(path, depth + 1);
+            count = inside < 0 ? -1 : count + inside;
+            path[here] = 0;
+        } else if (e->d_name[0] != '.') {
+            count++;
+        }
+    }
+    closedir(d);
+    return count;
+}
+
+// Deletes a folder and everything in it. Stops at the first thing that can't be deleted.
+static bool remove_tree(char *path)
+{
+    DIR *d = opendir(path);
+    if (!d) {
+        return false;
+    }
+    size_t here = strlen(path);
+    struct dirent *e;
+    bool ok = true;
+    while (ok && (e = readdir(d)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        if (here + 1 + n >= PATH_BUF) {
+            ok = false;
+            break;
+        }
+        path[here] = '/';
+        memcpy(path + here + 1, e->d_name, n + 1);
+        ok = e->d_type == DT_DIR ? remove_tree(path) : unlink(path) == 0;
+        path[here] = 0;
+    }
+    closedir(d);
+    return ok && rmdir(path) == 0;
+}
+
+// Reads "files=<count>" into *files, or -1 when it isn't there. Returns false if it is no number.
+static __attribute__((noinline)) bool parse_expected_files(httpd_req_t *req, int *files)
+{
+    char query[QUERY_BUF], val[8];
+    *files = -1;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = httpd_query_key_value(query, "files", val, sizeof(val));
+    if (err == ESP_ERR_NOT_FOUND) {
+        return true;
+    }
+    if (err != ESP_OK || !val[0] || strspn(val, "0123456789") != strlen(val)) {
+        return false;
+    }
+    *files = atoi(val);
+    return true;
+}
+
+// DELETE /api/folder?path=<path>[&files=<count>]: removes an empty folder. With files=, also one
+// that has things in it, but only if it holds exactly that many files: the caller says what the
+// user agreed to lose, so nothing goes that was added since or that the list didn't show.
 static esp_err_t folder_delete_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char rel[REL_MAX + 1];
+    int expected;
     if (!parse_folder_query(req, rel)) {
         return send_error(req, "400 Bad Request", "invalid path");
+    }
+    if (!parse_expected_files(req, &expected)) {
+        return send_error(req, "400 Bad Request", "invalid files count");
     }
     if (drive_take(true) != ESP_OK) {
         return send_drive_unavailable(req);
@@ -1369,15 +1635,21 @@ static esp_err_t folder_delete_handler(httpd_req_t *req)
     snprintf(full, sizeof(full), "%s/%s", STORAGE_MOUNT, rel);
     struct stat st;
     int result;
+    const char *conflict = "folder is not empty";
     // rmdir here is FatFs's unlink, which would delete a file too.
-    if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        result = 404;
-    } else if (!folder_is_empty(full)) {
-        result = 409;
-    } else if (rmdir(full) != 0 || storage_flush() != ESP_OK) {
+    if (!recover_pending()) {
         result = 500;
+    } else if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        result = 404;
+    } else if (expected < 0 && !folder_is_empty(full)) {
+        result = 409;
+    } else if (expected >= 0 && count_files(full, count_components(rel)) != expected) {
+        result = 409;
+        conflict = "folder holds other files than expected";
     } else {
-        result = 204;
+        bool removed = expected < 0 ? rmdir(full) == 0 : remove_tree(full);
+        // Flushed even after a failure, which may have deleted some of the files.
+        result = storage_flush() == ESP_OK && removed ? 204 : 500;
     }
     bool changed = result == 204 || result == 500;
     drive_give(changed, NULL);
@@ -1388,7 +1660,7 @@ static esp_err_t folder_delete_handler(httpd_req_t *req)
         return send_error(req, "404 Not Found", "no such folder");
     }
     if (result == 409) {
-        return send_error(req, "409 Conflict", "folder is not empty");
+        return send_error(req, "409 Conflict", conflict);
     }
     if (result == 500) {
         return send_error(req, "500 Internal Server Error", "storage error");
@@ -1400,7 +1672,7 @@ static esp_err_t folder_delete_handler(httpd_req_t *req)
 static esp_err_t incoming_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char query[QUERY_BUF], enc[QUERY_BUF], folder[REL_MAX + 1];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
@@ -1418,7 +1690,7 @@ static esp_err_t incoming_handler(httpd_req_t *req)
 static esp_err_t rescan_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     if (drive_take(true) != ESP_OK) {
         return send_drive_unavailable(req);
@@ -1431,7 +1703,7 @@ static esp_err_t rescan_handler(httpd_req_t *req)
 static esp_err_t hostname_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char query[QUERY_BUF], name[64] = "";
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
@@ -1451,46 +1723,343 @@ static esp_err_t hostname_handler(httpd_req_t *req)
     return send_json(req, "200 OK", body);
 }
 
-// POST /api/display?rotation=<0|90|180|270>: turns the screen.
+// Receives exactly len bytes, or fails.
+static bool receive_all(httpd_req_t *req, char *buf, size_t len)
+{
+    int stalls = 0;
+    for (size_t got = 0; got < len;) {
+        int r = httpd_req_recv(req, buf + got, len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stalls <= MAX_STALLS) {
+            continue;
+        }
+        if (r <= 0) {
+            return false;
+        }
+        stalls = 0;
+        got += (size_t)r;
+    }
+    return true;
+}
+
+// The parameters of a display request: the address's query, then those in the body, which has room
+// for a long text. NULL after having answered.
+static char *display_params(httpd_req_t *req, esp_err_t *result)
+{
+    size_t query = httpd_req_get_url_query_len(req);
+    char *params = req->content_len <= DISPLAY_BODY_MAX ? malloc(query + req->content_len + 2) : NULL;
+    if (!params) {
+        *result = req->content_len > DISPLAY_BODY_MAX
+                      ? reject_and_close(req, "400 Bad Request", "too long")
+                      : reject_and_close(req, "500 Internal Server Error", "out of memory");
+        return NULL;
+    }
+    size_t n = 0;
+    if (query > 0 && httpd_req_get_url_query_str(req, params, query + 1) == ESP_OK) {
+        n = query;
+        params[n++] = '&';
+    }
+    if (!receive_all(req, params + n, req->content_len)) {
+        free(params);
+        *result = ESP_FAIL;
+        return NULL;
+    }
+    params[n + req->content_len] = 0;
+    return params;
+}
+
+// Finds and decodes one parameter. False if it isn't there; *bad is set if it can't be right.
+static bool display_param(const char *params, const char *key, char *value, size_t size, bool *bad)
+{
+    char encoded[3 * SHOW_TEXT_BUF];
+    esp_err_t err = httpd_query_key_value(params, key, encoded, sizeof(encoded));
+    if (err == ESP_ERR_NOT_FOUND) {
+        return false;
+    }
+    if (err != ESP_OK || !url_decode(encoded, value, size) || !utf8_valid(value, strlen(value))) {
+        *bad = true;
+        return false;
+    }
+    return true;
+}
+
+// Applies every setting in the parameters. Returns the name of one with a wrong value, or NULL.
+static const char *display_apply(const char *params, show_settings_t *settings, int *given)
+{
+    char value[SHOW_TEXT_BUF];
+    for (const char *const *key = show_keys; *key; key++) {
+        bool bad = false;
+        if (display_param(params, *key, value, sizeof(value), &bad)) {
+            bool folder = strcmp(*key, "from") == 0 && value[0] && strcmp(value, "*") != 0;
+            bad = (folder && !folder_is_valid(value)) || !show_set(settings, *key, value);
+            ++*given;
+        }
+        if (bad) {
+            return *key;
+        }
+    }
+    return NULL;
+}
+
+static esp_err_t send_wrong_setting(httpd_req_t *req, const char *key)
+{
+    char message[48];
+    snprintf(message, sizeof(message), "invalid value for %s", key);
+    return send_error(req, "400 Bad Request", message);
+}
+
+// The settings as JSON, and with `designs` also the paths the slideshow can choose from.
+static esp_err_t send_display(httpd_req_t *req, bool designs)
+{
+    show_settings_t s;
+    display_settings(&s);
+    char pages[SHOW_LIST_BUF], details[SHOW_LIST_BUF], text[320];
+    show_pages_text(&s, pages);
+    show_details_text(&s, details);
+    listing_t l = {0};
+    snprintf(text, sizeof(text), "{\"rotation\":%d,\"pages\":\"%s\",\"inside\":%d,\"newest\":%d,\"order\":\"%s\"",
+             display_rotation(), pages, s.inside, s.newest, show_order_name(&s));
+    list_append(&l, text);
+    snprintf(text, sizeof(text), ",\"fresh\":%d,\"details\":\"%s\",\"color\":\"%s\",\"slide\":%d,\"dim\":%d",
+             s.fresh, details, show_color_name(&s), s.slide_s, s.dim_s);
+    list_append(&l, text);
+    list_append(&l, ",\"from\":\"");
+    list_append_escaped(&l, s.whole_drive ? "*" : s.from);
+    list_append(&l, "\",\"text\":\"");
+    list_append_escaped(&l, s.text);
+    list_append(&l, catalog_picture(false) ? "\",\"picture\":true" : "\",\"picture\":false");
+    if (designs) {
+        catalog_entry_t entry;
+        list_append(&l, ",\"designs\":[");
+        for (int i = 0; catalog_get(i, &entry); i++) {
+            list_append(&l, i ? ",\"" : "\"");
+            list_append_escaped(&l, entry.path);
+            list_append(&l, "\"");
+        }
+        list_append(&l, "]");
+    }
+    list_append(&l, "}");
+    esp_err_t err = l.oom ? send_error(req, "500 Internal Server Error", "out of memory") : send_json(req, "200 OK", l.buf);
+    free(l.buf);
+    return err;
+}
+
+static esp_err_t reject_no_screen(httpd_req_t *req)
+{
+    return reject_and_close(req, "404 Not Found", "this device has no screen");
+}
+
+// GET /api/display: what the screen shows.
+static esp_err_t display_get_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_unauthorized(req);
+    }
+    return display_present() ? send_display(req, true) : reject_no_screen(req);
+}
+
+// POST /api/display?rotation=<0|90|180|270>&<setting>=<value>...: changes the settings that are
+// given, which may also be in the body. Nothing changes unless all of them are right.
 static esp_err_t display_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     if (!display_present()) {
-        return reject_and_close(req, "404 Not Found", "this device has no screen");
+        return reject_no_screen(req);
+    }
+    esp_err_t result;
+    char *params = display_params(req, &result);
+    if (!params) {
+        return result;
     }
     static const struct {
         const char *text;
         int degrees;
     } rotations[] = {{"0", 0}, {"90", 90}, {"180", 180}, {"270", 270}};
-    char query[QUERY_BUF], value[8] = "";
+    char value[8] = "";
     int degrees = -1;
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
-        httpd_query_key_value(query, "rotation", value, sizeof(value)) == ESP_OK) {
-        for (size_t i = 0; i < sizeof(rotations) / sizeof(rotations[0]); i++) {
-            if (strcmp(value, rotations[i].text) == 0) {
-                degrees = rotations[i].degrees;
-            }
+    bool bad = false;
+    bool turn = display_param(params, "rotation", value, sizeof(value), &bad);
+    for (size_t i = 0; turn && i < sizeof(rotations) / sizeof(rotations[0]); i++) {
+        if (strcmp(value, rotations[i].text) == 0) {
+            degrees = rotations[i].degrees;
         }
     }
-    if (degrees < 0) {
+    show_settings_t settings;
+    display_settings(&settings);
+    int given = 0;
+    const char *wrong = display_apply(params, &settings, &given);
+    free(params);
+    if (wrong) {
+        return send_wrong_setting(req, wrong);
+    }
+    if (degrees < 0 && (turn || bad || given == 0)) {
         return send_error(req, "400 Bad Request", "rotation must be 0, 90, 180 or 270");
     }
-    drain_body(req, 0);
-    if (display_set_rotation(degrees) != ESP_OK) {
+    if (given > 0 && display_set_settings(&settings) != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "could not save the settings");
+    }
+    if (degrees >= 0 && display_set_rotation(degrees) != ESP_OK) {
         return send_error(req, "500 Internal Server Error", "could not save the rotation");
     }
-    char body[32];
-    snprintf(body, sizeof(body), "{\"rotation\":%d}", degrees);
-    return send_json(req, "200 OK", body);
+    return send_display(req, false);
+}
+
+static esp_err_t send_strip(void *ctx, const uint16_t *px, size_t bytes)
+{
+    return httpd_resp_send_chunk(ctx, (const char *)px, bytes);
+}
+
+// POST /api/display/preview?page=<page>&upright=<0|1>: one page as pixels, drawn with the settings
+// in the parameters but without saving them. A design needs its path, position and total.
+static esp_err_t display_preview_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_unauthorized(req);
+    }
+    if (!display_present()) {
+        return reject_no_screen(req);
+    }
+    esp_err_t result;
+    char *params = display_params(req, &result);
+    if (!params) {
+        return result;
+    }
+    show_settings_t settings;
+    display_settings(&settings);
+    int given = 0, page = -1;
+    char design[REL_MAX + 1] = "", value[12];
+    bool bad = false;
+    const char *wrong = display_apply(params, &settings, &given);
+    if (display_param(params, "page", value, sizeof(value), &bad)) {
+        page = show_page_by_name(value);
+    }
+    display_param(params, "design", design, sizeof(design), &bad);
+    int position = display_param(params, "position", value, sizeof(value), &bad) ? atoi(value) : 0;
+    int total = display_param(params, "total", value, sizeof(value), &bad) ? atoi(value) : 0;
+    bool upright = query_flag(params, "upright");
+    free(params);
+    if (wrong || page < 0 || bad || position < 0 || total < 0 || position > CATALOG_MAX || total > CATALOG_MAX) {
+        return send_wrong_setting(req, wrong ? wrong : page < 0 ? "page" : "design");
+    }
+    add_cors(req);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = display_preview(&settings, page, design, position, total, upright, send_strip, req);
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_error(req, "404 Not Found", "design not found");
+    }
+    if (err == ESP_ERR_NO_MEM) {
+        return send_error(req, "500 Internal Server Error", "out of memory");
+    }
+    return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
+}
+
+// Reads "size=<bytes>" if there is one. False if it is not a plain decimal number.
+static __attribute__((noinline)) bool parse_size(httpd_req_t *req, bool *given, uint32_t *size)
+{
+    char query[QUERY_BUF], val[11];
+    *given = false;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) {
+        return false;
+    }
+    esp_err_t err = httpd_query_key_value(query, "size", val, sizeof(val));
+    if (err == ESP_ERR_NOT_FOUND) {
+        return true;
+    }
+    if (err != ESP_OK || !val[0] || strspn(val, "0123456789") != strlen(val)) {
+        return false;
+    }
+    unsigned long long n = strtoull(val, NULL, 10);
+    *given = true;
+    *size = (uint32_t)n;
+    return n <= UINT32_MAX;
+}
+
+// GET /api/display/thumb?path=<path>[&size=<bytes>]: a design's small preview as pixels. It is in the
+// device's own memory, so unlike the file it can be read without taking the drive from the machine.
+static esp_err_t display_thumb_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_unauthorized(req);
+    }
+    char path[REL_MAX + 1];
+    if (!parse_query(req, path, sizeof(path), NULL, NULL)) {
+        return send_error(req, "400 Bad Request", "invalid path");
+    }
+    bool sized;
+    uint32_t size;
+    if (!parse_size(req, &sized, &size)) {
+        return send_error(req, "400 Bad Request", "invalid size");
+    }
+    catalog_entry_t entry;
+    for (int i = 0; catalog_get(i, &entry); i++) {
+        // A computer may have overwritten the design since the last look at the drive.
+        if (strcasecmp(entry.path, path) == 0 && entry.preview && (!sized || entry.size == size)) {
+            add_cors(req);
+            httpd_resp_set_type(req, "application/octet-stream");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            return httpd_resp_send(req, (const char *)entry.preview, PREVIEW_SIZE * PREVIEW_SIZE * 2);
+        }
+    }
+    return send_error(req, "404 Not Found", "no preview");
+}
+
+// POST /api/display/picture: the body is the picture, for both ways up; see catalog.h.
+static esp_err_t display_picture_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_unauthorized(req);
+    }
+    if (!display_present()) {
+        return reject_no_screen(req);
+    }
+    if (req->content_len != CATALOG_PICTURE_BYTES) {
+        return reject_and_close(req, "400 Bad Request", "wrong picture size");
+    }
+    char *chunk = malloc(CATALOG_PICTURE_CHUNK);
+    esp_err_t err = chunk ? catalog_picture_begin() : ESP_ERR_NO_MEM;
+    if (err != ESP_OK) {
+        free(chunk);
+        return reject_and_close(req, "500 Internal Server Error", "no room for a picture");
+    }
+    bool received = true;
+    for (size_t at = 0; at < CATALOG_PICTURE_BYTES && err == ESP_OK; at += CATALOG_PICTURE_CHUNK) {
+        size_t left = CATALOG_PICTURE_BYTES - at;
+        size_t want = left < CATALOG_PICTURE_CHUNK ? left : CATALOG_PICTURE_CHUNK;
+        received = receive_all(req, chunk, want);
+        err = received ? catalog_picture_write(at, chunk, want) : ESP_FAIL;
+    }
+    free(chunk);
+    esp_err_t ended = catalog_picture_end(err == ESP_OK);
+    if (!received) {
+        return ESP_FAIL;
+    }
+    if (err != ESP_OK || ended != ESP_OK) {
+        return reject_and_close(req, "500 Internal Server Error", "could not save the picture");
+    }
+    return send_no_content(req);
+}
+
+static esp_err_t display_picture_delete_handler(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return reject_unauthorized(req);
+    }
+    if (!display_present()) {
+        return reject_no_screen(req);
+    }
+    if (catalog_picture_remove() != ESP_OK) {
+        return send_error(req, "500 Internal Server Error", "could not remove the picture");
+    }
+    return send_no_content(req);
 }
 
 // POST /api/machine?id=<id>: remembers which machine the device is plugged into. An empty id clears it.
 static esp_err_t machine_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char query[QUERY_BUF], id[MACHINE_MAX + 2] = "";
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
@@ -1557,7 +2126,7 @@ static esp_err_t format_card(httpd_req_t *req)
 static esp_err_t format_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     char confirm[16];
     read_confirm(req, confirm, sizeof(confirm));
@@ -1590,7 +2159,7 @@ static void forget_wifi_task(void *arg)
 static esp_err_t forget_wifi_handler(httpd_req_t *req)
 {
     if (!authorized(req)) {
-        return reject_and_close(req, "401 Unauthorized", "access code required");
+        return reject_unauthorized(req);
     }
     // Delayed so the reply gets out before the Wi-Fi interface goes away.
     if (xTaskCreate(forget_wifi_task, "forget_wifi", 4096, NULL, 5, NULL) != pdPASS) {
@@ -1613,6 +2182,25 @@ static const char *reset_reason_name(void)
     }
 }
 
+// A web page from somewhere else: its browser names it in Origin. Pages from this device, native
+// apps and scripts send none, and a page opened from disk sends "null".
+static bool from_other_website(httpd_req_t *req)
+{
+    char origin[128], host[128];
+    esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+    if (err != ESP_OK) {
+        // One too long to read is not ours.
+        return err == ESP_ERR_HTTPD_RESULT_TRUNC;
+    }
+    const char *named = strncasecmp(origin, "http://", 7) == 0    ? origin + 7
+                        : strncasecmp(origin, "https://", 8) == 0 ? origin + 8
+                                                                  : NULL;
+    if (!named) {
+        return false;
+    }
+    return httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK || strcasecmp(named, host) != 0;
+}
+
 static esp_err_t status_handler(httpd_req_t *req)
 {
     net_state_t net = wifi_prov_state();
@@ -1633,7 +2221,7 @@ static esp_err_t status_handler(httpd_req_t *req)
         n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"pairing\":%s,\"fs\":\"%s\",\"formatRecommended\":%s",
                        pairing ? "true" : "false", storage_fat_type(), storage_format_recommended() ? "true" : "false");
     }
-    if ((net == NET_SETUP_AP || pairing) && n > 0 && (size_t)n < sizeof(body)) {
+    if ((net == NET_SETUP_AP || pairing) && !from_other_website(req) && n > 0 && (size_t)n < sizeof(body)) {
         n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"code\":\"%s\"", s_code);
     }
     if (display_present() && n > 0 && (size_t)n < sizeof(body)) {
@@ -1661,17 +2249,32 @@ static esp_err_t status_handler(httpd_req_t *req)
     return send_json(req, "200 OK", body);
 }
 
+// The browser keeps the page but asks each time whether it is still the one.
+static bool page_unchanged(httpd_req_t *req)
+{
+    char seen[128];
+    return httpd_req_get_hdr_value_str(req, "If-None-Match", seen, sizeof(seen)) == ESP_OK &&
+           strstr(seen, s_page_etag) != NULL;
+}
+
 static esp_err_t index_handler(httpd_req_t *req)
 {
     if (wifi_prov_state() == NET_SETUP_AP) {
         httpd_resp_set_status(req, "302 Found");
         httpd_resp_set_hdr(req, "Location", "/setup");
+        // Once on the home network, this address has the page again.
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        return httpd_resp_send(req, NULL, 0);
+    }
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "ETag", s_page_etag);
+    if (page_unchanged(req)) {
+        httpd_resp_set_status(req, "304 Not Modified");
         return httpd_resp_send(req, NULL, 0);
     }
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-    // EMBED_TXTFILES appends a NUL terminator that is not part of the page.
-    return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, (const char *)index_gz_start, index_gz_end - index_gz_start);
 }
 
 static esp_err_t not_found_handler(httpd_req_t *req, httpd_err_code_t err)
@@ -1723,6 +2326,8 @@ esp_err_t http_api_start(void)
     load_or_create_code();
     load_machine();
     load_incoming();
+    snprintf(s_page_etag, sizeof(s_page_etag), "\"%08" PRIx32 "\"",
+             esp_rom_crc32_le(0, index_gz_start, index_gz_end - index_gz_start));
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
@@ -1753,7 +2358,12 @@ esp_err_t http_api_start(void)
         {.uri = "/api/forget-wifi", .method = HTTP_POST,   .handler = forget_wifi_handler},
         {.uri = "/api/hostname",    .method = HTTP_POST,   .handler = hostname_handler},
         {.uri = "/api/move",        .method = HTTP_POST,   .handler = move_handler},
+        {.uri = "/api/display",     .method = HTTP_GET,    .handler = display_get_handler},
         {.uri = "/api/display",     .method = HTTP_POST,   .handler = display_handler},
+        {.uri = "/api/display/preview", .method = HTTP_POST,   .handler = display_preview_handler},
+        {.uri = "/api/display/thumb",   .method = HTTP_GET,    .handler = display_thumb_handler},
+        {.uri = "/api/display/picture", .method = HTTP_POST,   .handler = display_picture_handler},
+        {.uri = "/api/display/picture", .method = HTTP_DELETE, .handler = display_picture_delete_handler},
         {.uri = "/api/machine",     .method = HTTP_POST,   .handler = machine_handler},
         {.uri = "/api/folder",      .method = HTTP_POST,   .handler = folder_create_handler},
         {.uri = "/api/folder",      .method = HTTP_DELETE, .handler = folder_delete_handler},

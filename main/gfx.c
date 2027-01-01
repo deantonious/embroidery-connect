@@ -47,8 +47,8 @@ static uint32_t next_char(const char **text)
 /* NULL when the font has no way to show cp. */
 static const gfx_glyph_t *glyph_of(const gfx_font_t *f, uint32_t cp)
 {
-    if (f->digits_only) {
-        return cp >= '0' && cp <= '9' ? &f->glyphs[cp - '0'] : NULL;
+    if (f->first != 0) {
+        return cp >= f->first && cp <= '9' ? &f->glyphs[cp - f->first] : NULL;
     }
     int i = MISSING_GLYPH;
     if (cp >= 0x20 && cp < 0x7F) {

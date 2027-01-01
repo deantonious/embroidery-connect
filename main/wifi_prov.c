@@ -483,6 +483,17 @@ void wifi_prov_ip(char *buf, size_t len)
     }
 }
 
+int wifi_prov_signal(char *ssid, size_t len)
+{
+    wifi_ap_record_t ap;
+    if (s_state != NET_ONLINE || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+        snprintf(ssid, len, "%s", "");
+        return 0;
+    }
+    snprintf(ssid, len, "%s", (const char *)ap.ssid);
+    return ap.rssi;
+}
+
 const char *wifi_prov_last_error(void)
 {
     switch (s_last_reason) {

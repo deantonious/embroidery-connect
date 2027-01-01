@@ -14,8 +14,10 @@ GAMMA = 0.8  # thickens thin strokes, which otherwise fade on a dark background
 # The order gfx.c indexes by: printable ASCII, Latin-1, the ellipsis, then the "missing" box.
 TEXT = [*range(0x20, 0x7F), *range(0xA0, 0x100), 0x2026, None]
 DIGITS = list(range(0x30, 0x3A))
+IP_ADDRESS = list(range(0x2E, 0x3A))  # with the slash, as the characters have to be in one run
 # name, pixel size, weight, characters
-FONTS = [("small", 12, 700, TEXT), ("medium", 15, 700, TEXT), ("digits", 24, 800, DIGITS)]
+FONTS = [("small", 12, 700, TEXT), ("medium", 15, 700, TEXT), ("digits", 24, 800, DIGITS),
+         ("tiny", 10, 700, IP_ADDRESS)]
 
 BOX = 64  # canvas, in output pixels
 ORIGIN_X, BASELINE = 16, 40
@@ -97,7 +99,7 @@ def main():
             label = "missing" if code is None else f"U+{code:04X}"
             out.append(f"    {{{offset}, {w}, {h}, {x}, {y}, {advance}}}, /* {label} */")
         out += ["};",
-                f"const gfx_font_t gfx_font_{name} = {{{cap_height}, {int(codes == DIGITS)}, "
+                f"const gfx_font_t gfx_font_{name} = {{{cap_height}, {0 if codes == TEXT else codes[0]}, "
                 f"glyphs_{name}, bits_{name}}};"]
 
     target = pathlib.Path(__file__).resolve().parent.parent / "main" / "font_nunito.c"

@@ -566,19 +566,30 @@ esp_err_t storage_format(void)
     return err;
 }
 
-esp_err_t storage_set_read_only(const char *name, bool read_only)
+int storage_fatfs_drive(void)
 {
-    // The VFS has no chmod, so this goes to FatFs directly, on the drive number the mount uses.
 #if BOARD_HAS_SDMMC
     BYTE pdrv = s_is_sd ? ff_diskio_get_pdrv_card(&s_card) : ff_diskio_get_pdrv_wl(s_wl);
 #else
     BYTE pdrv = ff_diskio_get_pdrv_wl(s_wl);
 #endif
-    if (pdrv == 0xFF || !s_mounted) {
+    return pdrv == 0xFF || !s_mounted ? -1 : pdrv;
+}
+
+void storage_mark_changed(void)
+{
+    s_pending = true;
+}
+
+esp_err_t storage_set_read_only(const char *name, bool read_only)
+{
+    // The VFS has no chmod, so this goes to FatFs directly.
+    int pdrv = storage_fatfs_drive();
+    if (pdrv < 0) {
         return ESP_ERR_INVALID_STATE;
     }
     char path[96];
-    snprintf(path, sizeof(path), "%u:/%s", (unsigned)pdrv, name);
+    snprintf(path, sizeof(path), "%d:/%s", pdrv, name);
     FRESULT fr = f_chmod(path, read_only ? AM_RDO : 0, AM_RDO);
     return fr == FR_OK ? ESP_OK : fr == FR_NO_FILE ? ESP_ERR_NOT_FOUND : ESP_FAIL;
 }

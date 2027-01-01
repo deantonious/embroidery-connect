@@ -35,3 +35,16 @@ uint32_t catalog_generation(void);
 bool catalog_get(int index, catalog_entry_t *out); // index 0 = newest
 // As of the last refresh.
 bool catalog_space(uint64_t *total, uint64_t *free_bytes);
+
+// A picture of the user's own for the screen, kept in the same partition as the previews: 160x80 and
+// then 80x160 pixels, RGB565 in little endian. While there is one, there is room for fewer previews.
+#define CATALOG_PICTURE_BYTES (2 * 160 * 80 * 2)
+#define CATALOG_PICTURE_CHUNK 4096
+// Points into the mapped partition; NULL when there is none. Changes are reported like the previews'.
+const uint16_t *catalog_picture(bool upright);
+// Removes the old picture and makes room for a new one. Then write it in chunks, of which only the
+// last may be shorter, and end. Without `ok` there is no picture afterwards. One task at a time.
+esp_err_t catalog_picture_begin(void);
+esp_err_t catalog_picture_write(size_t offset, const void *data, size_t length);
+esp_err_t catalog_picture_end(bool ok);
+esp_err_t catalog_picture_remove(void);

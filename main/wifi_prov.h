@@ -14,6 +14,8 @@ typedef enum {
 esp_err_t wifi_prov_start(void);
 net_state_t wifi_prov_state(void);
 void wifi_prov_ip(char *buf, size_t len);
+// The network it is on ("" if none) and how strong that comes in, in dBm (0 if none).
+int wifi_prov_signal(char *ssid, size_t len);
 void wifi_prov_forget_and_restart(void);
 // Call on any HTTP traffic: modem sleep stays off until the traffic has been quiet for a while.
 // Cheap and safe from any task; does nothing while the setup access point is up.

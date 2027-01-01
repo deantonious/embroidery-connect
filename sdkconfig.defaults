@@ -14,6 +14,8 @@ CONFIG_HTTPD_MAX_URI_LEN=640
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_LWIP_MAX_SOCKETS=16
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# Recovery after a power cut and the first design previews run on the main task, which ends after start-up.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 # USB strings the host shows for the drive
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="DIY"
 CONFIG_TINYUSB_DESC_PRODUCT_STRING="Embroidery Connect"
